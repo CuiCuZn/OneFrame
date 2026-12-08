@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
   Brush,
+  CheckCircle2,
   Copy,
   Download,
   GitCompare,
@@ -22,12 +23,13 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
-import { formatRelative, money } from "../lib/hooks";
-import type { Asset } from "../lib/types";
+import { formatRelative } from "../lib/hooks";
+import type { Asset, AssetLineage } from "../lib/types";
 import CompareModal, { type CompareSource } from "../components/CompareModal";
 import CharacterToolsModal from "../components/CharacterToolsModal";
 import GridSplitModal from "../components/GridSplitModal";
 import InpaintModal from "../components/InpaintModal";
+import LineagePanel from "../components/LineagePanel";
 import RefineModal from "../components/RefineModal";
 import VersionStrip from "../components/VersionStrip";
 import VideoToolsModal from "../components/VideoToolsModal";
@@ -51,6 +53,7 @@ export default function Gallery() {
   const { toast } = useStore();
   const [kind, setKind] = useState("");
   const [favorite, setFavorite] = useState(false);
+  const [adoptedOnly, setAdoptedOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [items, setItems] = useState<Asset[]>([]);
@@ -58,6 +61,8 @@ export default function Gallery() {
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<Asset | null>(null);
+  const [detailLineage, setDetailLineage] = useState<AssetLineage | null>(null);
+  const [lineageTick, setLineageTick] = useState(0);
   const [compare, setCompare] = useState<{
     left: CompareSource;
     right: CompareSource;
@@ -84,6 +89,7 @@ export default function Gallery() {
           kind,
           q: debouncedQuery,
           favorite: favorite ? true : undefined,
+          adopted: adoptedOnly ? true : undefined,
           limit: 32,
           offset: nextOffset,
         });
@@ -96,7 +102,7 @@ export default function Gallery() {
         setLoading(false);
       }
     },
-    [kind, debouncedQuery, favorite, toast],
+    [kind, debouncedQuery, favorite, adoptedOnly, toast],
   );
 
   useEffect(() => {
@@ -129,8 +135,61 @@ export default function Gallery() {
     if (detail?.id === asset.id) setDetail({ ...detail, favorite: next });
   };
 
+  const toggleAdopt = async (asset: Asset, addToLibrary = false) => {
+    const next = addToLibrary ? true : !asset.adopted;
+    try {
+      const result = await api.assets.adopt(asset.id, {
+        adopted: next,
+        add_to_library: addToLibrary,
+      });
+      const updated = result.item;
+      setItems((current) => {
+        if (adoptedOnly && !updated.adopted) {
+          return current.filter((row) => row.id !== updated.id);
+        }
+        return current.map((row) => (row.id === updated.id ? updated : row));
+      });
+      if (detail?.id === updated.id) {
+        setDetail(updated);
+        setLineageTick((value) => value + 1);
+      }
+      if (addToLibrary) {
+        toast(
+          result.library_created ? "已采纳定稿并加入参考库「我的作品」" : "已采纳定稿（已在参考库中）",
+          "success",
+        );
+      } else {
+        toast(next ? "已标记为采纳定稿" : "已取消采纳", "success");
+      }
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "采纳操作失败", "error");
+    }
+  };
+
+  const openAssetById = async (assetId: string) => {
+    const existing = items.find((item) => item.id === assetId);
+    if (existing) {
+      setDetail(existing);
+      return;
+    }
+    try {
+      const fetched = await api.assets.get(assetId);
+      setDetail(fetched);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "无法打开关联作品", "error");
+    }
+  };
+
   const remove = async (asset: Asset) => {
-    if (!window.confirm("删除这张作品与本地文件？此操作不可撤销。")) return;
+    const usedCount =
+      detail?.id === asset.id ? (detailLineage?.used_by.length ?? 0) : 0;
+    const childCount =
+      detail?.id === asset.id ? (detailLineage?.children.length ?? 0) : 0;
+    const impact =
+      usedCount > 0 || childCount > 0
+        ? `\n注意：仍有 ${usedCount} 件作品引用了它${childCount > 0 ? `、${childCount} 件派生作品来自它` : ""}，删除后那些作品的来源预览会显示为已移除。`
+        : "";
+    if (!window.confirm(`删除这张作品与本地文件？此操作不可撤销。${impact}`)) return;
     await api.assets.remove(asset.id);
     setItems((current) => current.filter((row) => row.id !== asset.id));
     setDetail(null);
@@ -231,7 +290,14 @@ export default function Gallery() {
       />
 
       <div className="filter-bar">
-        <Chip active={!kind && !favorite} onClick={() => { setKind(""); setFavorite(false); }}>
+        <Chip
+          active={!kind && !favorite && !adoptedOnly}
+          onClick={() => {
+            setKind("");
+            setFavorite(false);
+            setAdoptedOnly(false);
+          }}
+        >
           全部 <span className="faint">{total}</span>
         </Chip>
         <Chip active={kind === "image"} onClick={() => setKind(kind === "image" ? "" : "image")}>
@@ -239,6 +305,9 @@ export default function Gallery() {
         </Chip>
         <Chip active={kind === "video"} onClick={() => setKind(kind === "video" ? "" : "video")}>
           <Play size={12} /> 视频
+        </Chip>
+        <Chip active={adoptedOnly} onClick={() => setAdoptedOnly((value) => !value)}>
+          <CheckCircle2 size={12} /> 已采纳
         </Chip>
         <Chip active={favorite} onClick={() => setFavorite((value) => !value)}>
           <Star size={12} /> 收藏
@@ -283,6 +352,11 @@ export default function Gallery() {
               >
                 <div className="media">
                   <img src={asset.thumb_url} alt="" loading="lazy" />
+                  {asset.adopted && (
+                    <span className="adopted-pill">
+                      <CheckCircle2 size={11} /> 已采纳
+                    </span>
+                  )}
                 </div>
                 {asset.kind === "video" && (
                   <div className="tile-play">
@@ -368,6 +442,11 @@ export default function Gallery() {
                 {detail.origin === "upscaled" && <Badge>放大</Badge>}
                 {detail.origin === "trimmed" && <Badge>裁剪</Badge>}
                 {detail.origin === "frame" && <Badge>抽帧</Badge>}
+                {detail.adopted && (
+                  <Badge tone="ok">
+                    <CheckCircle2 size={11} /> 已采纳
+                  </Badge>
+                )}
                 {detail.favorite && <Badge tone="accent">已收藏</Badge>}
               </div>
               <div className="kv">
@@ -403,6 +482,22 @@ export default function Gallery() {
               <Button variant="soft" icon={<Copy size={15} />} onClick={() => void reuse(detail, true)}>
                 作为参考继续改
               </Button>
+              <Button
+                variant={detail.adopted ? "ghost" : "soft"}
+                icon={<CheckCircle2 size={15} />}
+                onClick={() => void toggleAdopt(detail, false)}
+              >
+                {detail.adopted ? "取消采纳" : "采纳定稿"}
+              </Button>
+              {detail.kind === "image" && !detailLineage?.library_item_id && (
+                <Button
+                  variant="soft"
+                  icon={<Images size={15} />}
+                  onClick={() => void toggleAdopt(detail, true)}
+                >
+                  采纳并入参考库
+                </Button>
+              )}
               {detail.kind === "video" && (
                 <Button variant="soft" icon={<Scissors size={15} />} onClick={() => setVideoToolsAsset(detail)}>
                   视频工具
@@ -477,6 +572,13 @@ export default function Gallery() {
                       })
                   : undefined
               }
+            />
+
+            <LineagePanel
+              assetId={detail.id}
+              refreshKey={lineageTick}
+              onOpenAsset={(id) => void openAssetById(id)}
+              onLoaded={setDetailLineage}
             />
           </aside>
         </div>

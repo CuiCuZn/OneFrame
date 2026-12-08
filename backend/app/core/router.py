@@ -98,7 +98,20 @@ def load_model(conn: sqlite3.Connection, model_id: str) -> dict[str, Any]:
 
 
 def needs_key(model: dict[str, Any]) -> bool:
-    return model.get("protocol") != "mock"
+    protocol = model.get("protocol")
+    if protocol == "mock":
+        return False
+    if protocol == "generic":
+        raw_overrides = model.get("overrides")
+        overrides = (
+            db.loads(raw_overrides, {})
+            if isinstance(raw_overrides, str)
+            else (raw_overrides or {})
+        )
+        generic_cfg = overrides.get("generic") or overrides.get("template") or {}
+        if isinstance(generic_cfg, dict) and generic_cfg.get("auth_header") == "none":
+            return False
+    return True
 
 
 def availability(conn: sqlite3.Connection, model: dict[str, Any]) -> tuple[bool, str]:

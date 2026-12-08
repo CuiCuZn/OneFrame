@@ -1,5 +1,6 @@
 import type {
   Asset,
+  AssetLineage,
   AssetList,
   AssetRef,
   Caps,
@@ -79,6 +80,20 @@ export const api = {
       headers?: Record<string, string>;
       keys?: { label: string; secret: string; enabled?: boolean }[];
     }) => request<Channel>("/api/channels", json(body)),
+    createFromPreset: (body: {
+      preset_id: string;
+      name?: string;
+      base_url?: string;
+      headers?: Record<string, string>;
+      note?: string;
+      enabled?: boolean;
+      keys?: { label: string; secret: string; enabled?: boolean }[];
+      model_keys?: string[];
+    }) =>
+      request<{ channel: Channel; models: Model[]; created_models: number }>(
+        "/api/channels/preset",
+        json(body),
+      ),
     update: (id: string, body: Record<string, unknown>) =>
       request<Channel>(`/api/channels/${id}`, put(body)),
     remove: (id: string) => request<{ ok: boolean }>(`/api/channels/${id}`, { method: "DELETE" }),
@@ -132,16 +147,24 @@ export const api = {
   },
 
   assets: {
-    list: (params: { kind?: string; favorite?: boolean; q?: string; limit?: number; offset?: number } = {}) => {
+    list: (params: { kind?: string; favorite?: boolean; adopted?: boolean; q?: string; limit?: number; offset?: number } = {}) => {
       const query = new URLSearchParams();
       if (params.kind) query.set("kind", params.kind);
       if (params.favorite !== undefined) query.set("favorite", String(params.favorite));
+      if (params.adopted !== undefined) query.set("adopted", String(params.adopted));
       if (params.q) query.set("q", params.q);
       query.set("limit", String(params.limit ?? 40));
       query.set("offset", String(params.offset ?? 0));
       return request<AssetList>(`/api/assets?${query.toString()}`);
     },
+    get: (id: string) => request<Asset>(`/api/assets/${id}`),
     refs: (id: string) => request<{ items: AssetRef[] }>(`/api/assets/${id}/refs`),
+    lineage: (id: string) => request<AssetLineage>(`/api/assets/${id}/lineage`),
+    adopt: (id: string, body: { adopted: boolean; add_to_library?: boolean }) =>
+      request<{ item: Asset; library_item: LibraryItem | null; library_created: boolean }>(
+        `/api/assets/${id}/adopt`,
+        json(body),
+      ),
     referenceZipUrl: (id: string) => `/api/assets/${id}/references.zip`,
     importUrl: (url: string) => request<Asset>("/api/assets/import-url", json({ url })),
     split: (id: string, body: { rows: number; columns: number; cells?: number[] }) =>
@@ -158,7 +181,7 @@ export const api = {
       request<{ root_id: string; current_id: string; items: Asset[] }>(`/api/assets/${id}/versions`),
     patch: (
       id: string,
-      body: { favorite?: boolean; tags?: string; width?: number; height?: number; duration_ms?: number },
+      body: { favorite?: boolean; adopted?: boolean; tags?: string; width?: number; height?: number; duration_ms?: number },
     ) => request<Asset>(`/api/assets/${id}`, patch(body)),
     remove: (id: string) => request<{ ok: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
     draft: (id: string) => request<{ prompt: string; negative: string; model_id: string | null; params: Record<string, unknown>; refs: unknown[] }>(`/api/assets/${id}/draft`),

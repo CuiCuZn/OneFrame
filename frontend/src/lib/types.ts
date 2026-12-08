@@ -73,6 +73,7 @@ export interface JobAsset {
   duration_ms: number | null;
   bytes: number | null;
   favorite: number | boolean;
+  adopted?: boolean;
   tags: string;
   prompt?: string;
   negative?: string;
@@ -143,6 +144,7 @@ export interface Asset {
   channel_name?: string;
   params: Record<string, unknown>;
   favorite: boolean;
+  adopted?: boolean;
   tags: string;
   origin: AssetOrigin;
   job_id: string | null;
@@ -288,8 +290,77 @@ export interface StylePreset {
   en: string;
 }
 
+export interface VendorPresetModel {
+  key: string;
+  name: string;
+  modality: Modality;
+  upstream_model: string;
+  description: string;
+  default_selected: boolean;
+  caps: Caps;
+  params: Record<string, string[]>;
+  price: Price;
+  overrides: Record<string, unknown>;
+}
+
+export interface VendorPreset {
+  id: string;
+  name: string;
+  badge: string;
+  summary: string;
+  protocol: string;
+  base_url: string;
+  headers: Record<string, string>;
+  key_hint: string;
+  docs: string;
+  needs_key: boolean;
+  models: VendorPresetModel[];
+}
+
+export interface AssetLineageBrief {
+  id: string;
+  kind: Modality;
+  prompt: string;
+  model_name: string;
+  origin: string;
+  tool: string;
+  version: number;
+  adopted: boolean;
+  favorite: boolean;
+  url: string;
+  thumb_url: string;
+  created_at: string;
+  role?: string;
+  variant?: string;
+}
+
+export interface AssetLineageUse {
+  source: "asset" | "library";
+  id: string;
+  role: string;
+  variant: string;
+  name: string;
+  url: string;
+  thumb_url: string;
+  missing: boolean;
+  kind: Modality;
+  adopted: boolean;
+}
+
+export interface AssetLineage {
+  asset_id: string;
+  adopted: boolean;
+  library_item_id: string | null;
+  parent: AssetLineageBrief | null;
+  uses: AssetLineageUse[];
+  used_by: AssetLineageBrief[];
+  children: AssetLineageBrief[];
+  used_by_count: number;
+}
+
 export interface Catalog {
   protocols: ProtocolDoc[];
+  presets?: VendorPreset[];
   styles: StylePreset[];
   sizes: string[];
   aspects: string[];

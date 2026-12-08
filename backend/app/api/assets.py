@@ -16,10 +16,10 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from .. import config, db
-from ..core import library, storage
+from ..core import library, lineage, storage
 from ..errors import Conflict, NotFound
 from .deps import get_conn
-from .schemas import AssetPatch, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
+from .schemas import AdoptIn, AssetPatch, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -51,6 +51,7 @@ def serialize(row: dict) -> dict:
         "channel_name": row.get("channel_name") or str(meta.get("channel") or ""),
         "params": db.loads(row["params"], {}),
         "favorite": bool(row["favorite"]),
+        "adopted": bool(row.get("adopted")),
         "tags": row["tags"],
         "origin": row["origin"],
         "job_id": row["job_id"],
@@ -194,6 +195,41 @@ def asset_refs(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     for item in items:
         item.pop("_path", None)
     return {"items": items}
+
+
+@router.get("/{asset_id}/lineage")
+def asset_lineage(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
+    row = _asset_or_404(conn, asset_id)
+    return lineage.build_lineage(conn, row)
+
+
+@router.post("/{asset_id}/adopt")
+def adopt_asset(
+    asset_id: str,
+    data: AdoptIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    row = _asset_or_404(conn, asset_id)
+    conn.execute(
+        "UPDATE assets SET adopted = ? WHERE id = ?",
+        (int(data.adopted), asset_id),
+    )
+    updated = _asset_or_404(conn, asset_id)
+    lib_item = None
+    lib_created = False
+    if data.adopted and data.add_to_library:
+        if updated["kind"] != "image":
+            raise Conflict("只有图片作品可以同时加入参考库")
+        item_id, lib_created = library.add_asset_reference(conn, updated)
+        lib_row = db.one(conn, "SELECT * FROM library_items WHERE id = ?", (item_id,))
+        if lib_row:
+            lib_row["facets"] = library.item_facets(conn, item_id)
+            lib_item = library.serialize_item(lib_row)
+    return {
+        "item": serialize(updated),
+        "library_item": lib_item,
+        "library_created": lib_created,
+    }
 
 
 @router.get("/{asset_id}/references.zip")
@@ -637,6 +673,7 @@ def set_cover(
 def list_assets(
     kind: str = Query(default="", max_length=10),
     favorite: bool | None = None,
+    adopted: bool | None = None,
     q: str = Query(default="", max_length=200),
     model: str = Query(default="", max_length=80),
     limit: int = Query(default=40, ge=1, le=200),
@@ -651,6 +688,9 @@ def list_assets(
     if favorite is not None:
         clauses.append("favorite = ?")
         args.append(int(favorite))
+    if adopted is not None:
+        clauses.append("adopted = ?")
+        args.append(int(adopted))
     if q:
         clauses.append("(prompt LIKE ? OR tags LIKE ? OR model_name LIKE ?)")
         like = f"%{q}%"
@@ -672,9 +712,11 @@ def list_assets(
 def asset_stats(conn: sqlite3.Connection = Depends(get_conn)):
     by_kind = db.rows(conn, "SELECT kind, COUNT(*) AS count FROM assets GROUP BY kind")
     favorite = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE favorite = 1") or 0
+    adopted = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE adopted = 1") or 0
     return {
         "total": db.scalar(conn, "SELECT COUNT(*) FROM assets") or 0,
         "favorite": favorite,
+        "adopted": adopted,
         "by_kind": {row["kind"]: row["count"] for row in by_kind},
     }
 
@@ -691,6 +733,8 @@ def patch_asset(
     row = _asset_or_404(conn, asset_id)
     if data.favorite is not None:
         conn.execute("UPDATE assets SET favorite = ? WHERE id = ?", (int(data.favorite), asset_id))
+    if data.adopted is not None:
+        conn.execute("UPDATE assets SET adopted = ? WHERE id = ?", (int(data.adopted), asset_id))
     if data.tags is not None:
         conn.execute("UPDATE assets SET tags = ? WHERE id = ?", (data.tags, asset_id))
     for field in ("width", "height", "duration_ms"):

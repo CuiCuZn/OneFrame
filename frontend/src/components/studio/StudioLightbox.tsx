@@ -2,7 +2,9 @@ import {
   Archive,
   Brush,
   Check,
+  CheckCircle2,
   Clipboard,
+  Copy,
   Download,
   GitCompare,
   Grid2X2,
@@ -17,6 +19,7 @@ import {
 import { api } from "../../lib/api";
 import { formatRelative, useCopy } from "../../lib/hooks";
 import type { Asset, JobAsset } from "../../lib/types";
+import LineagePanel from "../LineagePanel";
 import VersionStrip from "../VersionStrip";
 import { hasAssetRefs } from "./types";
 
@@ -24,6 +27,8 @@ export default function StudioLightbox({
   asset,
   onClose,
   onFavorite,
+  onAdopt,
+  onUseAsReference,
   onReuse,
   onCompare,
   onChangePose,
@@ -31,11 +36,14 @@ export default function StudioLightbox({
   onUpscale,
   onVersionSelect,
   onVersionCompare,
+  onOpenAsset,
   onVideoMetadata,
 }: {
   asset: JobAsset | Asset | null;
   onClose: () => void;
   onFavorite: (asset: JobAsset | Asset) => void;
+  onAdopt?: (asset: JobAsset | Asset) => void;
+  onUseAsReference?: (asset: JobAsset | Asset) => void;
   onReuse: (asset: JobAsset | Asset) => void;
   onCompare: (asset: JobAsset | Asset) => void;
   onChangePose: (asset: JobAsset | Asset) => void;
@@ -43,6 +51,7 @@ export default function StudioLightbox({
   onUpscale: (asset: JobAsset | Asset) => void;
   onVersionSelect: (asset: Asset) => void;
   onVersionCompare: (asset: Asset) => void;
+  onOpenAsset?: (assetId: string) => void;
   onVideoMetadata?: (asset: JobAsset | Asset, meta: { width?: number; height?: number; duration_ms?: number }) => void;
 }) {
   const { copied, copy } = useCopy();
@@ -54,6 +63,7 @@ export default function StudioLightbox({
   const posterUrl = (asset as Asset).poster_url || asset.poster_url || asset.thumb_url;
   const params = ((asset as Asset).params ?? {}) as Record<string, unknown>;
   const isFavorite = Boolean(asset.favorite);
+  const isAdopted = Boolean(asset.adopted);
 
   return (
     <div className="lightbox" onClick={onClose}>
@@ -134,9 +144,23 @@ export default function StudioLightbox({
             <Star size={15} fill={isFavorite ? "currentColor" : "none"} />
             {isFavorite ? "取消收藏" : "收藏"}
           </button>
+          {onAdopt && (
+            <button
+              className={isAdopted ? "btn btn-ghost" : "btn btn-soft"}
+              onClick={() => onAdopt(asset)}
+            >
+              <CheckCircle2 size={15} />
+              {isAdopted ? "已采纳定稿" : "采纳定稿"}
+            </button>
+          )}
           <button className="btn btn-ghost" onClick={() => onReuse(asset)}>
             <Wand2 size={15} /> 复用参数
           </button>
+          {asset.kind === "image" && onUseAsReference && (
+            <button className="btn btn-soft" onClick={() => onUseAsReference(asset)}>
+              <Copy size={15} /> 作为参考继续创作
+            </button>
+          )}
           {asset.kind === "image" && (
             <button className="btn btn-ghost" onClick={() => onCompare(asset)}>
               <GitCompare size={15} /> 对比参考
@@ -179,6 +203,10 @@ export default function StudioLightbox({
               onCompare={onVersionCompare}
             />
           )}
+          <LineagePanel
+            assetId={asset.id}
+            onOpenAsset={onOpenAsset}
+          />
         </div>
       </aside>
     </div>

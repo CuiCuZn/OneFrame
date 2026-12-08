@@ -16,6 +16,7 @@ from ..core import storage, tools
 from ..errors import Conflict, Unsupported
 from ..providers import RefImage
 from ..providers import catalog as protocol_catalog
+from ..providers import preset_catalog
 from .deps import get_conn
 from .schemas import CompileIn, GenerateIn
 
@@ -35,6 +36,7 @@ def catalog(conn: sqlite3.Connection = Depends(get_conn)):
     settings = db.settings_all(conn)
     return {
         "protocols": protocol_catalog(),
+        "presets": preset_catalog(),
         "styles": prompt_engine.style_catalog(),
         "sizes": SIZES,
         "aspects": ASPECTS,

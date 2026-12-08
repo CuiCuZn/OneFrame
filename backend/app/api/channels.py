@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends
 
 from .. import crypto, db
 from ..errors import Conflict, NotFound
-from ..providers import PROTOCOL_DOCS, catalog as protocol_catalog
+from ..providers import PROTOCOL_DOCS, catalog as protocol_catalog, get_preset
+from . import models as models_api
 from .deps import get_conn
-from .schemas import ChannelIn, KeyIn
+from .schemas import ChannelIn, KeyIn, PresetChannelIn
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 
@@ -98,6 +99,84 @@ def create_channel(data: ChannelIn, conn: sqlite3.Connection = Depends(get_conn)
     for key in data.keys:
         _add_key(conn, channel_id, key)
     return serialize_channel(conn, _channel_or_404(conn, channel_id))
+
+
+@router.post("/preset")
+def create_from_preset(data: PresetChannelIn, conn: sqlite3.Connection = Depends(get_conn)):
+    preset = get_preset(data.preset_id)
+    if not preset:
+        raise NotFound("厂商预设不存在")
+    protocol = str(preset["protocol"])
+    known = {item["id"] for item in protocol_catalog()}
+    if protocol not in known:
+        raise Conflict("预设协议不受支持")
+    name = (data.name or preset["name"]).strip()
+    if not name:
+        raise Conflict("渠道名称不能为空")
+    base_url = (data.base_url or preset.get("base_url") or "").strip().rstrip("/")
+    headers = {**(preset.get("headers") or {}), **(data.headers or {})}
+    stamp = db.now()
+    channel_id = db.new_id()
+    conn.execute(
+        "INSERT INTO channels(id, name, protocol, base_url, headers, enabled, note, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            channel_id,
+            name,
+            protocol,
+            base_url,
+            db.dumps(headers),
+            int(data.enabled),
+            data.note or preset.get("summary", ""),
+            stamp,
+            stamp,
+        ),
+    )
+    for key in data.keys:
+        _add_key(conn, channel_id, key)
+
+    preset_models = preset.get("models") or []
+    if data.model_keys is None:
+        selected = [m for m in preset_models if m.get("default_selected")]
+    else:
+        wanted = set(data.model_keys)
+        selected = [m for m in preset_models if m.get("key") in wanted]
+
+    created_models = []
+    for item in selected:
+        model_id = db.new_id()
+        conn.execute(
+            """
+            INSERT INTO models
+              (id, name, modality, channel_id, upstream_model, description, enabled,
+               caps, params, price, overrides, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                model_id,
+                str(item["name"]).strip(),
+                item["modality"],
+                channel_id,
+                str(item["upstream_model"]).strip(),
+                item.get("description", ""),
+                db.dumps(item.get("caps") or {}),
+                db.dumps(item.get("params") or {}),
+                db.dumps(item.get("price") or {"mode": "unconfigured", "amount": 0, "currency": "CNY"}),
+                db.dumps(item.get("overrides") or {}),
+                stamp,
+                stamp,
+            ),
+        )
+        row = db.one(conn, "SELECT * FROM models WHERE id = ?", (model_id,))
+        if row:
+            created_models.append(models_api.serialize(conn, row))
+
+    channel = serialize_channel(conn, _channel_or_404(conn, channel_id))
+    return {
+        "channel": channel,
+        "models": created_models,
+        "created_models": len(created_models),
+    }
 
 
 @router.put("/{channel_id}")

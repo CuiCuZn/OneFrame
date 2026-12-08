@@ -10,6 +10,7 @@ from .generic import DEFAULT_CONFIG, GenericAdapter
 from .mock import MockAdapter
 from .openai_images import OpenAIImagesAdapter
 from .openai_video import OpenAIVideoAdapter
+from .presets import get_preset, preset_catalog
 
 ADAPTERS: dict[str, Adapter] = {
     adapter.protocol: adapter
@@ -87,4 +88,6 @@ __all__ = [
     "RefImage",
     "catalog",
     "get_adapter",
+    "get_preset",
+    "preset_catalog",
 ]

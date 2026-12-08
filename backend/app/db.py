@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS assets (
   channel_name TEXT NOT NULL DEFAULT '',
   params TEXT NOT NULL DEFAULT '{}',
   favorite INTEGER NOT NULL DEFAULT 0,
+  adopted INTEGER NOT NULL DEFAULT 0,
   tags TEXT NOT NULL DEFAULT '',
   origin TEXT NOT NULL DEFAULT 'generated',
   meta TEXT NOT NULL DEFAULT '{}',
@@ -117,6 +118,18 @@ CREATE TABLE IF NOT EXISTS assets (
 );
 CREATE INDEX IF NOT EXISTS idx_assets_created ON assets(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_job ON assets(job_id);
+
+CREATE TABLE IF NOT EXISTS asset_refs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'reference',
+  variant TEXT NOT NULL DEFAULT 'base',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id);
+CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id);
 
 CREATE TABLE IF NOT EXISTS library_items (
   id TEXT PRIMARY KEY,
@@ -414,6 +427,45 @@ def _migrate_v6(conn: sqlite3.Connection, source: Path | None = None) -> None:
     conn.execute("UPDATE assets SET version = 1 WHERE version IS NULL OR version < 1")
 
 
+def _migrate_v7(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v7 adds asset adoption flag and structured bidirectional asset_refs index."""
+
+    asset_columns = set(_table_columns(conn, "assets"))
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    schema_ver = scalar(conn, "SELECT v FROM app_meta WHERE k = 'schema_version'")
+    needs_column = "adopted" not in asset_columns
+    needs_table = "asset_refs" not in tables
+    needs_backfill = needs_column or needs_table or schema_ver != "7"
+
+    if needs_column or needs_table:
+        _backup_copy(conn, source or config.DB_PATH, ".v6.bak")
+    if needs_column:
+        conn.execute("ALTER TABLE assets ADD COLUMN adopted INTEGER NOT NULL DEFAULT 0")
+    if needs_table:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS asset_refs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              source_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+              target_type TEXT NOT NULL,
+              target_id TEXT NOT NULL,
+              role TEXT NOT NULL DEFAULT 'reference',
+              variant TEXT NOT NULL DEFAULT 'base',
+              created_at TEXT NOT NULL
+            )
+            """
+        )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_adopted ON assets(adopted, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
+    if needs_backfill:
+        from .core import lineage
+
+        lineage.backfill_refs(conn)
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -426,13 +478,17 @@ def init_db() -> None:
         _migrate_library_v3(conn)
         _migrate_jobs_v5(conn)
         _migrate_v6(conn)
+        _migrate_v7(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_adopted ON assets(adopted, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '6') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '7') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 

@@ -139,6 +139,7 @@ class GenericAdapter(Adapter):
             "model": req.model,
             "count": req.count,
             "size": size,
+            "size_star": size.replace("x", "*"),
             "aspect": aspect,
             "resolution": resolution,
             "seed": req.params.get("seed", ""),
@@ -147,13 +148,16 @@ class GenericAdapter(Adapter):
         }
 
     def _headers(self, ctx: ProviderContext, config: dict[str, Any]) -> dict[str, str]:
-        headers = {**ctx.headers, "Authorization": f"Bearer {ctx.api_key}"}
+        template_headers = config.get("headers") or {}
+        headers = {**ctx.headers, **{str(k): str(v) for k, v in template_headers.items()}}
         style = config.get("auth_header", "bearer")
         if style == "x-api-key":
             headers["x-api-key"] = ctx.api_key
             headers.pop("Authorization", None)
         elif style == "none":
             headers.pop("Authorization", None)
+        elif ctx.api_key:
+            headers.setdefault("Authorization", f"Bearer {ctx.api_key}")
         return headers
 
     async def submit(self, ctx: ProviderContext) -> SubmitResult:

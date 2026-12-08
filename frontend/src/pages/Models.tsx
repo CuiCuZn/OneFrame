@@ -18,6 +18,7 @@ import { api, ApiError, type ModelPayload } from "../lib/api";
 import { useStore } from "../lib/store";
 import { money } from "../lib/hooks";
 import type { Channel, Model, Modality, ProtocolDoc } from "../lib/types";
+import PresetOnboardingModal from "../components/PresetOnboardingModal";
 import {
   Badge,
   Button,
@@ -62,11 +63,13 @@ const EMPTY_MODEL: ModelPayload = {
 
 export default function Models() {
   const { catalog, models, channels, refreshModels, refreshChannels, toast } = useStore();
+  const [presetOpen, setPresetOpen] = useState(false);
   const [channelModal, setChannelModal] = useState<{ open: boolean; channel?: Channel }>({ open: false });
   const [modelModal, setModelModal] = useState<{ open: boolean; model?: Model }>({ open: false });
   const [keyChannel, setKeyChannel] = useState<Channel | null>(null);
   const [busy, setBusy] = useState("");
   const protocols = catalog?.protocols ?? [];
+  const presets = catalog?.presets ?? [];
 
   const testChannel = async (channel: Channel) => {
     setBusy(channel.id);
@@ -113,11 +116,14 @@ export default function Models() {
         description="每个「厂商 × 模型」都是独立入口：A 厂的 a 模型与 C 厂的 a 模型互不相干，失败不会互相兜底。"
         actions={
           <>
-            <Button variant="soft" icon={<Plus size={15} />} onClick={() => setModelModal({ open: true })}>
+            <Button variant="ghost" icon={<Plus size={15} />} onClick={() => setModelModal({ open: true })}>
               添加模型
             </Button>
-            <Button variant="primary" icon={<Zap size={15} />} onClick={() => setChannelModal({ open: true })}>
-              接入服务
+            <Button variant="soft" onClick={() => setChannelModal({ open: true })}>
+              自定义渠道
+            </Button>
+            <Button variant="primary" icon={<Zap size={15} />} onClick={() => setPresetOpen(true)}>
+              一键接入厂商
             </Button>
           </>
         }
@@ -137,8 +143,8 @@ export default function Models() {
             title="还没有接入任何服务"
             description="支持 OpenAI Images/Videos 兼容中转、Google Gemini/Imagen/Veo，以及自定义 JSON 接口。"
             action={
-              <Button variant="primary" onClick={() => setChannelModal({ open: true })} icon={<Zap size={15} />}>
-                接入第一个服务
+              <Button variant="primary" onClick={() => setPresetOpen(true)} icon={<Zap size={15} />}>
+                一键接入第一个服务
               </Button>
             }
           />
@@ -219,8 +225,8 @@ export default function Models() {
             <strong>目前只有离线演示渠道</strong>
             <p>接入真实供应商后，每个「厂商 × 模型」都会单独出现在创作台的下拉里。</p>
           </div>
-          <Button size="sm" variant="primary" onClick={() => setChannelModal({ open: true })}>
-            接入
+          <Button size="sm" variant="primary" onClick={() => setPresetOpen(true)}>
+            一键接入
           </Button>
         </div>
       )}
@@ -294,6 +300,15 @@ export default function Models() {
           ))}
         </div>
       )}
+
+      <PresetOnboardingModal
+        open={presetOpen}
+        presets={presets}
+        onClose={() => setPresetOpen(false)}
+        onCreated={async () => {
+          await Promise.all([refreshChannels(), refreshModels()]);
+        }}
+      />
 
       <ChannelModal
         open={channelModal.open}

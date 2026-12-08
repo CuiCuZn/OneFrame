@@ -583,6 +583,29 @@ export default function Studio({ onGoModels }: Props) {
     }
   };
 
+  const toggleAdopt = async (asset: JobAsset | Asset) => {
+    const next = !Boolean(asset.adopted);
+    try {
+      const result = await api.assets.adopt(asset.id, {
+        adopted: next,
+        add_to_library: false,
+      });
+      const adopted = Boolean(result.item.adopted);
+      setSessionAssets((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, adopted } : item)),
+      );
+      setRecent((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, adopted } : item)),
+      );
+      setLightbox((current) =>
+        current && current.id === asset.id ? { ...current, adopted } : current,
+      );
+      toast(adopted ? "已标记为采纳定稿" : "已取消采纳", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "采纳操作失败", "error");
+    }
+  };
+
   const upscaleAsset = async (asset: JobAsset | Asset) => {
     if (!window.confirm("本地放大只提升分辨率，不会补充 AI 细节。继续放大 2 倍？")) return;
     try {
@@ -1289,6 +1312,18 @@ export default function Studio({ onGoModels }: Props) {
         asset={lightbox}
         onClose={() => setLightbox(null)}
         onFavorite={(asset) => void toggleFavorite(asset)}
+        onAdopt={(asset) => void toggleAdopt(asset)}
+        onUseAsReference={(asset) => {
+          applyDraft({
+            prompt: (asset as Asset).prompt,
+            negative: (asset as Asset).negative,
+            model_id: (asset as Asset).model_id,
+            params: ((asset as Asset).params ?? {}) as Record<string, unknown>,
+            refs: [{ asset_id: asset.id, role: "reference", name: "上一版结果" }],
+          });
+          setLightbox(null);
+          toast("已将该结果带入参考槽位", "success");
+        }}
         onReuse={(asset) => {
           applyDraft({
             prompt: (asset as Asset).prompt,
@@ -1298,6 +1333,12 @@ export default function Studio({ onGoModels }: Props) {
             refs: [],
           });
           setLightbox(null);
+        }}
+        onOpenAsset={(assetId) => {
+          void api.assets
+            .get(assetId)
+            .then((fetched) => setLightbox(fetched))
+            .catch(() => toast("无法打开关联作品", "error"));
         }}
         onCompare={(asset) => void compareAsset(asset)}
         onChangePose={(asset) => void changePose(asset)}

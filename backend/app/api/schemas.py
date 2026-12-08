@@ -31,6 +31,25 @@ class ChannelIn(BaseModel):
         return value
 
 
+class PresetChannelIn(BaseModel):
+    preset_id: str = Field(min_length=1, max_length=60)
+    name: str = Field(default="", max_length=80)
+    base_url: str = Field(default="", max_length=500)
+    headers: dict[str, str] = Field(default_factory=dict)
+    note: str = Field(default="", max_length=500)
+    enabled: bool = True
+    keys: list[KeyIn] = Field(default_factory=list)
+    model_keys: list[str] | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def clean_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        if value and not value.startswith(("http://", "https://")):
+            raise ValueError("服务地址必须以 http:// 或 https:// 开头")
+        return value
+
+
 class RouteIn(BaseModel):
     """Deprecated: v2 binds a model directly to one channel."""
 
@@ -110,10 +129,16 @@ class CompileIn(BaseModel):
 
 class AssetPatch(BaseModel):
     favorite: bool | None = None
+    adopted: bool | None = None
     tags: str | None = Field(default=None, max_length=500)
     width: int | None = Field(default=None, ge=1, le=16384)
     height: int | None = Field(default=None, ge=1, le=16384)
     duration_ms: int | None = Field(default=None, ge=1, le=86_400_000)
+
+
+class AdoptIn(BaseModel):
+    adopted: bool = True
+    add_to_library: bool = False
 
 
 class SplitIn(BaseModel):

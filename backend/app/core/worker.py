@@ -16,7 +16,7 @@ from .. import config, crypto, db
 from ..errors import ProviderError, Unsupported
 from ..providers import ProviderContext, RefImage
 from ..providers.base import SubmitResult
-from . import library, router, storage
+from . import library, lineage, router, storage
 
 POLL_TIMEOUT = {"image": 900, "video": 2400}
 
@@ -582,6 +582,7 @@ class JobRunner:
             asset_id = db.new_id()
             asset_root = root_id or asset_id
             asset_version = (next_version + index) if root_id else 1
+            created_at = db.now()
             with db.connect() as conn:
                 conn.execute(
                     """
@@ -624,9 +625,11 @@ class JobRunner:
                         asset_root,
                         request.get("tool", ""),
                         asset_version,
-                        db.now(),
+                        created_at,
                     ),
                 )
+                if refs_snapshot:
+                    lineage.record_refs(conn, asset_id, refs_snapshot, created_at=created_at)
             assets.append(asset_id)
 
         req = router.build_request(
