@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowLeft,
+  Captions,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -10,9 +11,13 @@ import {
   Folder,
   FolderKanban,
   FolderPlus,
+  Headphones,
   Image as ImageIcon,
   Images,
   Loader2,
+  Lock,
+  LockOpen,
+  Music,
   Pencil,
   Play,
   Plus,
@@ -23,9 +28,10 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
-import { formatRelative } from "../lib/hooks";
+import { formatDurationMs, formatRelative } from "../lib/hooks";
 import { useStore } from "../lib/store";
 import type { Asset, Project, ProjectFolder } from "../lib/types";
+import AudioSubtitleModal from "../components/AudioSubtitleModal";
 import LineagePanel from "../components/LineagePanel";
 import VersionStrip from "../components/VersionStrip";
 import {
@@ -288,6 +294,7 @@ function ProjectWorkspace({
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<Asset | null>(null);
+  const [audioSubAsset, setAudioSubAsset] = useState<Asset | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [folderBusy, setFolderBusy] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
@@ -472,6 +479,17 @@ function ProjectWorkspace({
     }
   };
 
+  const toggleLock = async (asset: Asset) => {
+    try {
+      const updated = await api.assets.lock(asset.id, !asset.locked);
+      setItems((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+      if (detail?.id === updated.id) setDetail(updated);
+      toast(updated.locked ? "已锁定为不可变定稿" : "已解锁版本", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "锁定失败", "error");
+    }
+  };
+
   const reuseToStudio = (asset: Asset, asRef: boolean) => {
     const draft = {
       prompt: asset.prompt,
@@ -511,7 +529,7 @@ function ProjectWorkspace({
             <input
               ref={uploadInput}
               type="file"
-              accept="image/*,video/*"
+              accept="image/*,video/*,audio/*"
               multiple
               hidden
               onChange={(event) => void handleUpload(event.target.files)}
@@ -620,6 +638,9 @@ function ProjectWorkspace({
             <Chip active={kind === "video"} onClick={() => setKind(kind === "video" ? "" : "video")}>
               <Play size={12} /> 视频
             </Chip>
+            <Chip active={kind === "audio"} onClick={() => setKind(kind === "audio" ? "" : "audio")}>
+              <Music size={12} /> 音频
+            </Chip>
             <Chip active={adoptedOnly} onClick={() => setAdoptedOnly((value) => !value)}>
               <CheckCircle2 size={12} /> 已采纳
             </Chip>
@@ -696,12 +717,23 @@ function ProjectWorkspace({
                     onClick={() => (selectMode ? toggleSelect(asset.id) : setDetail(asset))}
                   >
                     <div className="media">
-                      <img src={asset.thumb_url} alt="" loading="lazy" />
-                      {asset.adopted && (
+                      {asset.kind === "audio" ? (
+                        <div className="audio-tile-cover">
+                          <Headphones size={28} />
+                          <span>{asset.duration_ms ? formatDurationMs(asset.duration_ms) : "音频素材"}</span>
+                        </div>
+                      ) : (
+                        <img src={asset.thumb_url} alt="" loading="lazy" />
+                      )}
+                      {asset.locked ? (
+                        <span className="locked-pill">
+                          <Lock size={11} /> 已锁定
+                        </span>
+                      ) : asset.adopted ? (
                         <span className="adopted-pill">
                           <CheckCircle2 size={11} /> 已采纳
                         </span>
-                      )}
+                      ) : null}
                       {selectMode && (
                         <span className={`select-pill ${picked ? "is-checked" : ""}`}>
                           {picked ? <Check size={12} /> : null}
@@ -752,6 +784,13 @@ function ProjectWorkspace({
                 playsInline
                 poster={detail.poster_url || detail.thumb_url}
               />
+            ) : detail.kind === "audio" ? (
+              <div className="lb-audio-stage">
+                <Headphones size={48} />
+                <strong>{detail.prompt || "音频素材"}</strong>
+                <span>{detail.duration_ms ? formatDurationMs(detail.duration_ms) : ""}</span>
+                <audio src={detail.url} controls autoPlay style={{ width: "min(480px, 90%)" }} />
+              </div>
             ) : (
               <img src={detail.url} alt="" />
             )}
@@ -759,8 +798,8 @@ function ProjectWorkspace({
           <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
             <div>
               <div className="row" style={{ marginBottom: 8 }}>
-                <Badge tone={detail.kind === "video" ? "accent" : "neutral"}>
-                  {detail.kind === "video" ? "视频" : "图像"}
+                <Badge tone={detail.kind === "video" || detail.kind === "audio" ? "accent" : "neutral"}>
+                  {detail.kind === "video" ? "视频" : detail.kind === "audio" ? "音频" : "图像"}
                 </Badge>
                 {detail.adopted && (
                   <Badge tone="ok">
@@ -828,12 +867,24 @@ function ProjectWorkspace({
                   作为参考继续改
                 </Button>
               )}
+              {(detail.kind === "video" || detail.kind === "audio") && (
+                <Button variant="soft" icon={<Captions size={15} />} onClick={() => setAudioSubAsset(detail)}>
+                  {detail.kind === "video" ? "音频 / 字幕" : "字幕与转写"}
+                </Button>
+              )}
               <Button
                 variant={detail.adopted ? "ghost" : "soft"}
                 icon={<CheckCircle2 size={15} />}
                 onClick={() => void toggleAdopt(detail)}
               >
                 {detail.adopted ? "取消采纳" : "采纳定稿"}
+              </Button>
+              <Button
+                variant={detail.locked ? "ghost" : "soft"}
+                icon={detail.locked ? <LockOpen size={15} /> : <Lock size={15} />}
+                onClick={() => void toggleLock(detail)}
+              >
+                {detail.locked ? "解锁版本" : "锁定为不可变定稿"}
               </Button>
               <Button variant="ghost" onClick={() => void moveSingle(detail, null, null)}>
                 移出本项目
@@ -860,6 +911,16 @@ function ProjectWorkspace({
           </aside>
         </div>
       )}
+
+      <AudioSubtitleModal
+        open={Boolean(audioSubAsset)}
+        asset={audioSubAsset}
+        onClose={() => setAudioSubAsset(null)}
+        onExtracted={() => {
+          void loadAssets();
+          void onRefreshProjects();
+        }}
+      />
     </>
   );
 }

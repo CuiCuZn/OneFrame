@@ -19,8 +19,8 @@ TERMINAL = ("succeeded", "failed", "canceled", "uncertain")
 
 JOB_ASSET_COLUMNS = (
     "id, job_id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes, "
-    "favorite, adopted, tags, prompt, negative, model_name, params, meta, parent_id, root_id, tool, "
-    "version, project_id, folder_id, created_at"
+    "favorite, adopted, locked, locked_at, locked_by, tags, prompt, negative, model_name, params, meta, "
+    "parent_id, root_id, tool, version, project_id, folder_id, created_at"
 )
 
 
@@ -56,6 +56,7 @@ def _format_job_asset(asset: dict) -> dict:
     item["download_url"] = f"/api/assets/{item['id']}/file?dl=1"
     item["favorite"] = bool(item.get("favorite"))
     item["adopted"] = bool(item.get("adopted"))
+    item["locked"] = bool(item.get("locked"))
     item["params"] = db.loads(item.get("params"), {})
     item["meta"] = db.loads(item.get("meta"), {})
     return item

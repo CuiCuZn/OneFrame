@@ -134,6 +134,9 @@ CREATE TABLE IF NOT EXISTS assets (
   params TEXT NOT NULL DEFAULT '{}',
   favorite INTEGER NOT NULL DEFAULT 0,
   adopted INTEGER NOT NULL DEFAULT 0,
+  locked INTEGER NOT NULL DEFAULT 0,
+  locked_at TEXT,
+  locked_by TEXT NOT NULL DEFAULT '',
   tags TEXT NOT NULL DEFAULT '',
   origin TEXT NOT NULL DEFAULT 'generated',
   meta TEXT NOT NULL DEFAULT '{}',
@@ -159,6 +162,37 @@ CREATE TABLE IF NOT EXISTS asset_refs (
 );
 CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id);
 CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS asset_subtitles (
+  id TEXT PRIMARY KEY,
+  asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  language TEXT NOT NULL DEFAULT 'zh',
+  label TEXT NOT NULL DEFAULT '默认字幕',
+  source TEXT NOT NULL DEFAULT 'manual',
+  segments TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subtitles_asset ON asset_subtitles(asset_id, created_at);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'editor',
+  password_hash TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  token TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS library_items (
   id TEXT PRIMARY KEY,
@@ -562,6 +596,80 @@ def _migrate_v8(conn: sqlite3.Connection, source: Path | None = None) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC)")
 
 
+def _migrate_v9(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v9 adds asset_subtitles table for structured subtitle tracks & transcriptions."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "asset_subtitles" not in tables:
+        _backup_copy(conn, source or config.DB_PATH, ".v8.bak")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS asset_subtitles (
+          id TEXT PRIMARY KEY,
+          asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+          language TEXT NOT NULL DEFAULT 'zh',
+          label TEXT NOT NULL DEFAULT '默认字幕',
+          source TEXT NOT NULL DEFAULT 'manual',
+          segments TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_subtitles_asset ON asset_subtitles(asset_id, created_at)")
+
+
+def _migrate_v10(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v10 adds immutable asset version locks and optional local users/sessions."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    asset_columns = set(_table_columns(conn, "assets"))
+    needs_lock_cols = not ({"locked", "locked_at", "locked_by"} <= asset_columns)
+    needs_auth_tables = "users" not in tables or "user_sessions" not in tables
+
+    if needs_lock_cols or needs_auth_tables:
+        _backup_copy(conn, source or config.DB_PATH, ".v9.bak")
+
+    for column, ddl in (
+        ("locked", "ALTER TABLE assets ADD COLUMN locked INTEGER NOT NULL DEFAULT 0"),
+        ("locked_at", "ALTER TABLE assets ADD COLUMN locked_at TEXT"),
+        ("locked_by", "ALTER TABLE assets ADD COLUMN locked_by TEXT NOT NULL DEFAULT ''"),
+    ):
+        if column not in asset_columns:
+            conn.execute(ddl)
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          display_name TEXT NOT NULL DEFAULT '',
+          role TEXT NOT NULL DEFAULT 'editor',
+          password_hash TEXT NOT NULL DEFAULT '',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_sessions (
+          token TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          expires_at TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_locked ON assets(locked, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -576,19 +684,24 @@ def init_db() -> None:
         _migrate_v6(conn)
         _migrate_v7(conn)
         _migrate_v8(conn)
+        _migrate_v9(conn)
+        _migrate_v10(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_adopted ON assets(adopted, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_locked ON assets(locked, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(folder_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_subtitles_asset ON asset_subtitles(asset_id, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '8') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '10') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 

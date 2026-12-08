@@ -633,6 +633,27 @@ export default function Studio({ onGoModels }: Props) {
     }
   };
 
+  const toggleLock = async (asset: JobAsset | Asset) => {
+    const next = !Boolean(asset.locked);
+    try {
+      const updated = await api.assets.lock(asset.id, next);
+      const locked = Boolean(updated.locked);
+      const adopted = Boolean(updated.adopted);
+      setSessionAssets((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, locked, adopted } : item)),
+      );
+      setRecent((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, locked, adopted } : item)),
+      );
+      setLightbox((current) =>
+        current && current.id === asset.id ? { ...current, locked, adopted } : current,
+      );
+      toast(locked ? "已锁定为不可变定稿" : "已解锁版本", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "锁定操作失败", "error");
+    }
+  };
+
   const upscaleAsset = async (asset: JobAsset | Asset) => {
     if (!window.confirm("本地放大只提升分辨率，不会补充 AI 细节。继续放大 2 倍？")) return;
     try {
@@ -1380,6 +1401,7 @@ export default function Studio({ onGoModels }: Props) {
         onClose={() => setLightbox(null)}
         onFavorite={(asset) => void toggleFavorite(asset)}
         onAdopt={(asset) => void toggleAdopt(asset)}
+        onLock={(asset) => void toggleLock(asset)}
         onUseAsReference={(asset) => {
           applyDraft({
             prompt: (asset as Asset).prompt,

@@ -10,15 +10,19 @@ import {
   Images,
   LayoutGrid,
   ListTodo,
+  Lock,
+  LogOut,
   Moon,
   Settings2,
   Sparkles,
   Sun,
+  UserRound,
   Wifi,
 } from "lucide-react";
+import { api, ApiError } from "./lib/api";
 import { ROUTES, useHashRoute } from "./lib/hooks";
 import { useStore } from "./lib/store";
-import { Button, IconButton, ToastHost } from "./components/ui";
+import { Button, Field, IconButton, ToastHost } from "./components/ui";
 import TaskCenter from "./components/TaskCenter";
 import Studio from "./pages/Studio";
 import Projects from "./pages/Projects";
@@ -43,6 +47,7 @@ const ICONS: Record<string, typeof Sparkles> = {
 export default function App() {
   const [route, navigate] = useHashRoute();
   const {
+    auth,
     loading,
     error,
     models,
@@ -52,15 +57,84 @@ export default function App() {
     setActiveProjectId,
     activeJobCount,
     refresh,
+    logout,
+    toast,
     resolvedTheme,
     setTheme,
   } = useStore();
   const [taskOpen, setTaskOpen] = useState(false);
+  const [loginUser, setLoginUser] = useState("");
+  const [loginPass, setLoginPass] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
   const active = activeJobCount;
 
   const meta = ROUTES.find((item) => item.id === route) ?? ROUTES[0];
   const realChannels = channels.filter((channel) => channel.protocol !== "mock").length;
   const activeProjects = projects.filter((project) => project.status === "active");
+
+  const submitLogin = async () => {
+    if (!loginUser.trim() || !loginPass) {
+      toast("请输入用户名和密码", "error");
+      return;
+    }
+    setLoginBusy(true);
+    try {
+      await api.auth.login({ username: loginUser.trim(), password: loginPass });
+      setLoginPass("");
+      toast("登录成功", "success");
+      await refresh();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "登录失败", "error");
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  if (!loading && auth?.auth_enabled && !auth.user) {
+    return (
+      <div className="login-shell">
+        <div className="login-card panel">
+          <div className="login-head">
+            <span className="brand-mark">
+              <Lock size={18} />
+            </span>
+            <div>
+              <strong>一格 · OneFrame</strong>
+              <p>当前本地工作台已开启访问保护，请使用成员账号登录</p>
+            </div>
+          </div>
+          <Field label="用户名">
+            <input
+              className="input"
+              value={loginUser}
+              onChange={(event) => setLoginUser(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void submitLogin();
+              }}
+              placeholder="admin"
+              autoFocus
+            />
+          </Field>
+          <Field label="密码">
+            <input
+              className="input"
+              type="password"
+              value={loginPass}
+              onChange={(event) => setLoginPass(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void submitLogin();
+              }}
+              placeholder="请输入密码"
+            />
+          </Field>
+          <Button variant="primary" loading={loginBusy} onClick={() => void submitLogin()}>
+            登录工作台
+          </Button>
+        </div>
+        <ToastHost />
+      </div>
+    );
+  }
 
   return (
     <div className="app">
@@ -165,6 +239,20 @@ export default function App() {
               <Aperture size={14} />
               {models.filter((model) => model.available).length} / {models.length} 模型可用
             </span>
+            {auth?.auth_enabled && auth.user && (
+              <span className="user-pill" title={`@${auth.user.username} (${auth.user.role})`}>
+                <UserRound size={13} />
+                <span>{auth.user.display_name}</span>
+                <button
+                  type="button"
+                  className="folder-mini-btn"
+                  title="退出登录"
+                  onClick={() => void logout()}
+                >
+                  <LogOut size={12} />
+                </button>
+              </span>
+            )}
             <Button variant="primary" size="sm" icon={<Sparkles size={15} />} onClick={() => navigate("studio")}>
               开始创作
             </Button>

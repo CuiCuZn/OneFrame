@@ -21,6 +21,7 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { formatBytes, useCopy } from "../lib/hooks";
 import type { SystemInfo } from "../lib/types";
+import AccessControlCard from "../components/AccessControlCard";
 import { Badge, Field, PageHead, Segmented, Spinner, Toggle } from "../components/ui";
 
 export default function SettingsPage() {
@@ -169,6 +170,8 @@ export default function SettingsPage() {
             </p>
           </div>
         </section>
+
+        <AccessControlCard />
 
         <section className="panel">
           <div className="panel-head">

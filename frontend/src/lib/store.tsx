@@ -10,7 +10,7 @@ import {
 } from "react";
 import { api, ApiError } from "./api";
 import { applyTheme, persistTheme, resolveTheme, storedTheme, type ResolvedTheme, type ThemeMode } from "./theme";
-import type { Catalog, Channel, Job, Model, Project } from "./types";
+import type { AuthStatus, Catalog, Channel, Job, Model, Project } from "./types";
 
 export interface Toast {
   id: number;
@@ -19,6 +19,7 @@ export interface Toast {
 }
 
 interface StoreValue {
+  auth: AuthStatus | null;
   catalog: Catalog | null;
   models: Model[];
   channels: Channel[];
@@ -34,6 +35,8 @@ interface StoreValue {
   toast: (message: string, kind?: Toast["kind"]) => void;
   dismiss: (id: number) => void;
   refresh: () => Promise<void>;
+  refreshAuth: () => Promise<AuthStatus | null>;
+  logout: () => Promise<void>;
   refreshModels: () => Promise<void>;
   refreshChannels: () => Promise<void>;
   refreshProjects: () => Promise<void>;
@@ -47,6 +50,7 @@ interface StoreValue {
 const StoreContext = createContext<StoreValue | null>(null);
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -136,7 +140,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const authBlocked = Boolean(auth?.auth_enabled && !auth.user);
+
   const refreshActiveJobs = useCallback(async () => {
+    if (authBlocked) return [];
     try {
       const data = await api.jobs.list({ status: "active", limit: 50 });
       setActiveJobs(data.items);
@@ -145,23 +152,41 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch {
       return [];
     }
-  }, []);
+  }, [authBlocked]);
 
   useEffect(() => {
-    void refreshActiveJobs();
-  }, [refreshActiveJobs]);
+    if (!authBlocked) void refreshActiveJobs();
+  }, [authBlocked, refreshActiveJobs]);
 
   useEffect(() => {
+    if (authBlocked) return;
     const delay = activeJobCount > 0 ? 2500 : 6000;
     const timer = window.setInterval(() => {
       void refreshActiveJobs();
     }, delay);
     return () => window.clearInterval(timer);
-  }, [activeJobCount, refreshActiveJobs]);
+  }, [authBlocked, activeJobCount, refreshActiveJobs]);
+
+  const refreshAuth = useCallback(async () => {
+    try {
+      const status = await api.auth.status();
+      setAuth(status);
+      return status;
+    } catch {
+      return null;
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
+      const nextAuth = await api.auth.status();
+      setAuth(nextAuth);
+      if (nextAuth.auth_enabled && !nextAuth.user) {
+        setError(null);
+        setLoading(false);
+        return;
+      }
       const [nextCatalog, nextModels, nextChannels, nextSettings, nextProjects] = await Promise.all([
         api.catalog(),
         api.models.list(),
@@ -185,6 +210,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const logout = useCallback(async () => {
+    try {
+      await api.auth.logout();
+    } catch {
+      /* ignore */
+    }
+    setActiveJobs([]);
+    setActiveJobCount(0);
+    await refresh();
+  }, [refresh]);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
@@ -196,6 +232,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<StoreValue>(
     () => ({
+      auth,
       catalog,
       models,
       channels,
@@ -211,6 +248,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast,
       dismiss,
       refresh,
+      refreshAuth,
+      logout,
       refreshModels,
       refreshChannels,
       refreshProjects,
@@ -221,6 +260,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setTheme,
     }),
     [
+      auth,
       catalog,
       models,
       channels,
@@ -236,6 +276,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       toast,
       dismiss,
       refresh,
+      refreshAuth,
+      logout,
       refreshModels,
       refreshChannels,
       refreshProjects,

@@ -1,4 +1,5 @@
 export type Modality = "image" | "video";
+export type AssetKind = "image" | "video" | "audio";
 
 export interface KeyInfo {
   id: string;
@@ -67,13 +68,16 @@ export interface Model {
 
 export interface JobAsset {
   id: string;
-  kind: Modality;
+  kind: AssetKind;
   width: number | null;
   height: number | null;
   duration_ms: number | null;
   bytes: number | null;
   favorite: number | boolean;
   adopted?: boolean;
+  locked?: boolean;
+  locked_at?: string | null;
+  locked_by?: string;
   tags: string;
   prompt?: string;
   negative?: string;
@@ -136,7 +140,7 @@ export interface Job {
 
 export interface Asset {
   id: string;
-  kind: Modality;
+  kind: AssetKind;
   width: number | null;
   height: number | null;
   duration_ms: number | null;
@@ -149,6 +153,9 @@ export interface Asset {
   params: Record<string, unknown>;
   favorite: boolean;
   adopted?: boolean;
+  locked?: boolean;
+  locked_at?: string | null;
+  locked_by?: string;
   tags: string;
   origin: AssetOrigin;
   job_id: string | null;
@@ -173,7 +180,28 @@ export type AssetOrigin =
   | "upscaled"
   | "split"
   | "trimmed"
-  | "frame";
+  | "frame"
+  | "audio";
+
+export interface SubtitleSegment {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  asset_id: string;
+  language: string;
+  label: string;
+  source: "manual" | "import" | "transcribe";
+  segments: SubtitleSegment[];
+  segment_count: number;
+  vtt_url: string;
+  srt_url: string;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface AssetRef {
   role: string;
@@ -325,13 +353,14 @@ export interface VendorPreset {
 
 export interface AssetLineageBrief {
   id: string;
-  kind: Modality;
+  kind: AssetKind;
   prompt: string;
   model_name: string;
   origin: string;
   tool: string;
   version: number;
   adopted: boolean;
+  locked?: boolean;
   favorite: boolean;
   url: string;
   thumb_url: string;
@@ -349,7 +378,7 @@ export interface AssetLineageUse {
   url: string;
   thumb_url: string;
   missing: boolean;
-  kind: Modality;
+  kind: AssetKind;
   adopted: boolean;
 }
 
@@ -437,6 +466,24 @@ export interface Project {
 export interface ProjectList {
   items: Project[];
   unassigned_assets: number;
+}
+
+export type UserRole = "admin" | "editor" | "viewer";
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: UserRole;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AuthStatus {
+  auth_enabled: boolean;
+  has_admin: boolean;
+  user: AuthUser | null;
 }
 
 export interface GenerateResult {

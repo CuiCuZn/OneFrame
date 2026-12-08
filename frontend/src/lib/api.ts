@@ -3,6 +3,8 @@ import type {
   AssetLineage,
   AssetList,
   AssetRef,
+  AuthStatus,
+  AuthUser,
   Caps,
   Catalog,
   Channel,
@@ -21,7 +23,10 @@ import type {
   PromptEnhanceResult,
   PromptItem,
   Stats,
+  SubtitleSegment,
+  SubtitleTrack,
   SystemInfo,
+  UserRole,
 } from "./types";
 
 export class ApiError extends Error {
@@ -71,6 +76,25 @@ const patch = (body: unknown): RequestInit => ({ ...json(body), method: "PATCH" 
 
 export const api = {
   catalog: () => request<Catalog>("/api/catalog"),
+
+  auth: {
+    status: () => request<AuthStatus>("/api/auth/status"),
+    setup: (body: { username: string; display_name?: string; password: string }) =>
+      request<AuthStatus & { token: string }>("/api/auth/setup", json(body)),
+    login: (body: { username: string; password: string }) =>
+      request<{ user: AuthUser; token: string }>("/api/auth/login", json(body)),
+    logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+    setMode: (enabled: boolean) =>
+      request<{ auth_enabled: boolean; has_admin: boolean }>("/api/auth/mode", put({ enabled })),
+    listUsers: () => request<{ items: AuthUser[] }>("/api/auth/users"),
+    createUser: (body: { username: string; display_name?: string; role: UserRole; password: string }) =>
+      request<AuthUser>("/api/auth/users", json(body)),
+    patchUser: (
+      id: string,
+      body: { display_name?: string; role?: UserRole; password?: string; enabled?: boolean },
+    ) => request<AuthUser>(`/api/auth/users/${id}`, patch(body)),
+    deleteUser: (id: string) => request<{ ok: boolean }>(`/api/auth/users/${id}`, { method: "DELETE" }),
+  },
 
   channels: {
     list: () => request<Channel[]>("/api/channels"),
@@ -191,6 +215,7 @@ export const api = {
         kind?: string;
         favorite?: boolean;
         adopted?: boolean;
+        locked?: boolean;
         project_id?: string;
         folder_id?: string;
         q?: string;
@@ -202,6 +227,7 @@ export const api = {
       if (params.kind) query.set("kind", params.kind);
       if (params.favorite !== undefined) query.set("favorite", String(params.favorite));
       if (params.adopted !== undefined) query.set("adopted", String(params.adopted));
+      if (params.locked !== undefined) query.set("locked", String(params.locked));
       if (params.project_id) query.set("project_id", params.project_id);
       if (params.folder_id) query.set("folder_id", params.folder_id);
       if (params.q) query.set("q", params.q);
@@ -209,6 +235,8 @@ export const api = {
       query.set("offset", String(params.offset ?? 0));
       return request<AssetList>(`/api/assets?${query.toString()}`);
     },
+    lock: (id: string, locked: boolean) =>
+      request<Asset>(`/api/assets/${id}/lock`, json({ locked })),
     assign: (body: { asset_ids: string[]; project_id: string | null; folder_id?: string | null }) =>
       request<{ updated: number; project_id: string | null; folder_id: string | null }>(
         "/api/assets/assign",
@@ -234,6 +262,35 @@ export const api = {
       request<{ item: Asset }>(`/api/assets/${id}/frames`, json(body)),
     setCover: (id: string, body: { at_ms: number }) =>
       request<Asset>(`/api/assets/${id}/cover`, json(body)),
+    extractAudio: (id: string, format: "mp3" | "wav" = "mp3") =>
+      request<{ item: Asset }>(`/api/assets/${id}/extract-audio`, json({ format })),
+    subtitles: {
+      list: (assetId: string) =>
+        request<{ items: SubtitleTrack[] }>(`/api/assets/${assetId}/subtitles`),
+      create: (
+        assetId: string,
+        body: {
+          language?: string;
+          label?: string;
+          source?: "manual" | "import" | "transcribe";
+          segments?: SubtitleSegment[];
+          raw_text?: string;
+        },
+      ) => request<SubtitleTrack>(`/api/assets/${assetId}/subtitles`, json(body)),
+      update: (
+        assetId: string,
+        subtitleId: string,
+        body: { language?: string; label?: string; segments?: SubtitleSegment[] },
+      ) => request<SubtitleTrack>(`/api/assets/${assetId}/subtitles/${subtitleId}`, put(body)),
+      remove: (assetId: string, subtitleId: string) =>
+        request<{ ok: boolean }>(`/api/assets/${assetId}/subtitles/${subtitleId}`, {
+          method: "DELETE",
+        }),
+      transcribe: (
+        assetId: string,
+        body: { channel_id?: string; model?: string; language?: string; label?: string } = {},
+      ) => request<SubtitleTrack>(`/api/assets/${assetId}/transcribe`, json(body)),
+    },
     versions: (id: string) =>
       request<{ root_id: string; current_id: string; items: Asset[] }>(`/api/assets/${id}/versions`),
     patch: (

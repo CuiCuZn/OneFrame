@@ -128,6 +128,7 @@ def asset_brief(row: dict[str, Any], *, extra: dict[str, Any] | None = None) -> 
         "tool": row.get("tool") or "",
         "version": int(row.get("version") or 1),
         "adopted": bool(row.get("adopted")),
+        "locked": bool(row.get("locked")),
         "favorite": bool(row.get("favorite")),
         "url": f"/api/assets/{row['id']}/file",
         "thumb_url": _thumb_url(row),

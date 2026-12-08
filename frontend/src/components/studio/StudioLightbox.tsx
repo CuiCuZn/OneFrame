@@ -8,6 +8,8 @@ import {
   Download,
   GitCompare,
   Grid2X2,
+  Lock,
+  LockOpen,
   Maximize2,
   Shuffle,
   Sparkles,
@@ -28,6 +30,7 @@ export default function StudioLightbox({
   onClose,
   onFavorite,
   onAdopt,
+  onLock,
   onUseAsReference,
   onReuse,
   onCompare,
@@ -43,6 +46,7 @@ export default function StudioLightbox({
   onClose: () => void;
   onFavorite: (asset: JobAsset | Asset) => void;
   onAdopt?: (asset: JobAsset | Asset) => void;
+  onLock?: (asset: JobAsset | Asset) => void;
   onUseAsReference?: (asset: JobAsset | Asset) => void;
   onReuse: (asset: JobAsset | Asset) => void;
   onCompare: (asset: JobAsset | Asset) => void;
@@ -64,6 +68,7 @@ export default function StudioLightbox({
   const params = ((asset as Asset).params ?? {}) as Record<string, unknown>;
   const isFavorite = Boolean(asset.favorite);
   const isAdopted = Boolean(asset.adopted);
+  const isLocked = Boolean(asset.locked);
 
   return (
     <div className="lightbox" onClick={onClose}>
@@ -151,6 +156,15 @@ export default function StudioLightbox({
             >
               <CheckCircle2 size={15} />
               {isAdopted ? "已采纳定稿" : "采纳定稿"}
+            </button>
+          )}
+          {onLock && (
+            <button
+              className={isLocked ? "btn btn-ghost" : "btn btn-soft"}
+              onClick={() => onLock(asset)}
+            >
+              {isLocked ? <LockOpen size={15} /> : <Lock size={15} />}
+              {isLocked ? "解锁版本" : "锁定定稿"}
             </button>
           )}
           <button className="btn btn-ghost" onClick={() => onReuse(asset)}>

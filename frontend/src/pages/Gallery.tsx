@@ -2,16 +2,21 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Archive,
   Brush,
+  Captions,
   CheckCircle2,
   Copy,
   Download,
   FolderKanban,
   GitCompare,
   Grid2X2,
+  Headphones,
   ImageOff,
   Images,
   Loader2,
+  Lock,
+  LockOpen,
   Maximize2,
+  Music,
   Play,
   Search,
   Scissors,
@@ -24,8 +29,9 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
-import { formatRelative } from "../lib/hooks";
-import type { Asset, AssetLineage } from "../lib/types";
+import { formatDurationMs, formatRelative } from "../lib/hooks";
+import type { Asset, AssetLineage, SubtitleTrack } from "../lib/types";
+import AudioSubtitleModal from "../components/AudioSubtitleModal";
 import CompareModal, { type CompareSource } from "../components/CompareModal";
 import CharacterToolsModal from "../components/CharacterToolsModal";
 import GridSplitModal from "../components/GridSplitModal";
@@ -55,6 +61,7 @@ export default function Gallery() {
   const [kind, setKind] = useState("");
   const [favorite, setFavorite] = useState(false);
   const [adoptedOnly, setAdoptedOnly] = useState(false);
+  const [lockedOnly, setLockedOnly] = useState(false);
   const [projectFilter, setProjectFilter] = useState(() => activeProjectId || "");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -77,6 +84,27 @@ export default function Gallery() {
   const [splitAsset, setSplitAsset] = useState<Asset | null>(null);
   const [characterAsset, setCharacterAsset] = useState<Asset | null>(null);
   const [videoToolsAsset, setVideoToolsAsset] = useState<Asset | null>(null);
+  const [audioSubAsset, setAudioSubAsset] = useState<Asset | null>(null);
+  const [detailSubtitles, setDetailSubtitles] = useState<SubtitleTrack[]>([]);
+
+  useEffect(() => {
+    if (!detail || (detail.kind !== "video" && detail.kind !== "audio")) {
+      setDetailSubtitles([]);
+      return;
+    }
+    let active = true;
+    api.assets.subtitles
+      .list(detail.id)
+      .then((res) => {
+        if (active) setDetailSubtitles(res.items);
+      })
+      .catch(() => {
+        if (active) setDetailSubtitles([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail?.id, detail?.kind]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query), 220);
@@ -92,6 +120,7 @@ export default function Gallery() {
           q: debouncedQuery,
           favorite: favorite ? true : undefined,
           adopted: adoptedOnly ? true : undefined,
+          locked: lockedOnly ? true : undefined,
           project_id: projectFilter || undefined,
           limit: 32,
           offset: nextOffset,
@@ -105,7 +134,7 @@ export default function Gallery() {
         setLoading(false);
       }
     },
-    [kind, debouncedQuery, favorite, adoptedOnly, projectFilter, toast],
+    [kind, debouncedQuery, favorite, adoptedOnly, lockedOnly, projectFilter, toast],
   );
 
   useEffect(() => {
@@ -200,6 +229,26 @@ export default function Gallery() {
       toast("已设为项目封面", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "设置封面失败", "error");
+    }
+  };
+
+  const toggleLock = async (asset: Asset) => {
+    const next = !asset.locked;
+    try {
+      const updated = await api.assets.lock(asset.id, next);
+      setItems((current) => {
+        if (lockedOnly && !updated.locked) {
+          return current.filter((row) => row.id !== updated.id);
+        }
+        return current.map((row) => (row.id === updated.id ? updated : row));
+      });
+      if (detail?.id === updated.id) setDetail(updated);
+      toast(
+        next ? "已锁定为不可变定稿（禁止误删与覆写）" : "已解锁该版本",
+        "success",
+      );
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "锁定操作失败", "error");
     }
   };
 
@@ -328,11 +377,12 @@ export default function Gallery() {
 
       <div className="filter-bar">
         <Chip
-          active={!kind && !favorite && !adoptedOnly && !projectFilter}
+          active={!kind && !favorite && !adoptedOnly && !lockedOnly && !projectFilter}
           onClick={() => {
             setKind("");
             setFavorite(false);
             setAdoptedOnly(false);
+            setLockedOnly(false);
             setProjectFilter("");
           }}
         >
@@ -344,8 +394,14 @@ export default function Gallery() {
         <Chip active={kind === "video"} onClick={() => setKind(kind === "video" ? "" : "video")}>
           <Play size={12} /> 视频
         </Chip>
+        <Chip active={kind === "audio"} onClick={() => setKind(kind === "audio" ? "" : "audio")}>
+          <Music size={12} /> 音频
+        </Chip>
         <Chip active={adoptedOnly} onClick={() => setAdoptedOnly((value) => !value)}>
           <CheckCircle2 size={12} /> 已采纳
+        </Chip>
+        <Chip active={lockedOnly} onClick={() => setLockedOnly((value) => !value)}>
+          <Lock size={12} /> 已锁定
         </Chip>
         <Chip active={favorite} onClick={() => setFavorite((value) => !value)}>
           <Star size={12} /> 收藏
@@ -405,12 +461,23 @@ export default function Gallery() {
                 onClick={() => setDetail(asset)}
               >
                 <div className="media">
-                  <img src={asset.thumb_url} alt="" loading="lazy" />
-                  {asset.adopted && (
+                  {asset.kind === "audio" ? (
+                    <div className="audio-tile-cover">
+                      <Headphones size={28} />
+                      <span>{asset.duration_ms ? formatDurationMs(asset.duration_ms) : "音频素材"}</span>
+                    </div>
+                  ) : (
+                    <img src={asset.thumb_url} alt="" loading="lazy" />
+                  )}
+                  {asset.locked ? (
+                    <span className="locked-pill">
+                      <Lock size={11} /> 已锁定
+                    </span>
+                  ) : asset.adopted ? (
                     <span className="adopted-pill">
                       <CheckCircle2 size={11} /> 已采纳
                     </span>
-                  )}
+                  ) : null}
                 </div>
                 {asset.kind === "video" && (
                   <div className="tile-play">
@@ -472,6 +539,7 @@ export default function Gallery() {
             </button>
             {detail.kind === "video" ? (
               <video
+                key={`${detail.id}-${detailSubtitles[0]?.vtt_url ?? "none"}`}
                 src={detail.url}
                 controls
                 autoPlay
@@ -479,7 +547,24 @@ export default function Gallery() {
                 playsInline
                 poster={detail.poster_url || detail.thumb_url}
                 onLoadedMetadata={(event) => syncVideoMetadata(detail, event.currentTarget)}
-              />
+              >
+                {detailSubtitles[0] && (
+                  <track
+                    kind="subtitles"
+                    src={detailSubtitles[0].vtt_url}
+                    srcLang={detailSubtitles[0].language || "zh"}
+                    label={detailSubtitles[0].label}
+                    default
+                  />
+                )}
+              </video>
+            ) : detail.kind === "audio" ? (
+              <div className="lb-audio-stage">
+                <Headphones size={48} />
+                <strong>{detail.prompt || "音频素材"}</strong>
+                <span>{detail.duration_ms ? formatDurationMs(detail.duration_ms) : ""}</span>
+                <audio src={detail.url} controls autoPlay style={{ width: "min(480px, 90%)" }} />
+              </div>
             ) : (
               <img src={detail.url} alt="" />
             )}
@@ -487,8 +572,8 @@ export default function Gallery() {
           <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
             <div>
               <div className="row" style={{ marginBottom: 8 }}>
-                <Badge tone={detail.kind === "video" ? "accent" : "neutral"}>
-                  {detail.kind === "video" ? "视频" : "图像"}
+                <Badge tone={detail.kind === "video" || detail.kind === "audio" ? "accent" : "neutral"}>
+                  {detail.kind === "video" ? "视频" : detail.kind === "audio" ? "音频" : "图像"}
                 </Badge>
                 {detail.origin === "upload" && <Badge>上传</Badge>}
                 {detail.origin === "url" && <Badge>远程</Badge>}
@@ -496,6 +581,12 @@ export default function Gallery() {
                 {detail.origin === "upscaled" && <Badge>放大</Badge>}
                 {detail.origin === "trimmed" && <Badge>裁剪</Badge>}
                 {detail.origin === "frame" && <Badge>抽帧</Badge>}
+                {detail.origin === "audio" && <Badge>音轨</Badge>}
+                {detail.locked && (
+                  <Badge tone="warn">
+                    <Lock size={11} /> 不可变定稿
+                  </Badge>
+                )}
                 {detail.adopted && (
                   <Badge tone="ok">
                     <CheckCircle2 size={11} /> 已采纳
@@ -602,6 +693,12 @@ export default function Gallery() {
                   视频工具
                 </Button>
               )}
+              {(detail.kind === "video" || detail.kind === "audio") && (
+                <Button variant="soft" icon={<Captions size={15} />} onClick={() => setAudioSubAsset(detail)}>
+                  {detail.kind === "video" ? "音频 / 字幕" : "字幕与转写"}
+                  {detailSubtitles.length > 0 ? ` (${detailSubtitles.length})` : ""}
+                </Button>
+              )}
               {detail.kind === "image" && (
                 <Button variant="soft" icon={<Images size={15} />} onClick={() => void addToReferences(detail)}>
                   加入参考库
@@ -649,11 +746,23 @@ export default function Gallery() {
               <a className="btn btn-soft" href={detail.download_url}>
                 <Download size={15} /> 下载原文件
               </a>
+              <Button
+                variant={detail.locked ? "ghost" : "soft"}
+                icon={detail.locked ? <LockOpen size={15} /> : <Lock size={15} />}
+                onClick={() => void toggleLock(detail)}
+              >
+                {detail.locked ? "解锁版本" : "锁定为不可变定稿"}
+              </Button>
               <Button variant="ghost" icon={<Star size={15} />} onClick={() => void toggleFavorite(detail)}>
                 {detail.favorite ? "取消收藏" : "收藏"}
               </Button>
-              <Button variant="danger" icon={<Trash2 size={15} />} onClick={() => void remove(detail)}>
-                删除
+              <Button
+                variant="danger"
+                icon={<Trash2 size={15} />}
+                disabled={Boolean(detail.locked)}
+                onClick={() => void remove(detail)}
+              >
+                {detail.locked ? "已锁定不可删除" : "删除"}
               </Button>
             </div>
 
@@ -731,6 +840,17 @@ export default function Gallery() {
           if (updated) {
             setVideoToolsAsset(updated);
             if (detail?.id === updated.id) setDetail(updated);
+          }
+        }}
+      />
+      <AudioSubtitleModal
+        open={Boolean(audioSubAsset)}
+        asset={audioSubAsset}
+        onClose={() => setAudioSubAsset(null)}
+        onExtracted={() => void load(0)}
+        onSubtitlesChanged={(tracks) => {
+          if (detail && audioSubAsset && detail.id === audioSubAsset.id) {
+            setDetailSubtitles(tracks);
           }
         }}
       />

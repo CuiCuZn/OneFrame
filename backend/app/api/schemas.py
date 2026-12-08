@@ -177,6 +177,39 @@ class AdoptIn(BaseModel):
     add_to_library: bool = False
 
 
+class LockAssetIn(BaseModel):
+    locked: bool = True
+
+
+class AuthSetupIn(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    display_name: str = Field(default="", max_length=60)
+    password: str = Field(min_length=4, max_length=128)
+
+
+class AuthLoginIn(BaseModel):
+    username: str = Field(min_length=1, max_length=40)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthModeIn(BaseModel):
+    enabled: bool
+
+
+class UserCreateIn(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    display_name: str = Field(default="", max_length=60)
+    role: Literal["admin", "editor", "viewer"] = "editor"
+    password: str = Field(min_length=4, max_length=128)
+
+
+class UserPatchIn(BaseModel):
+    display_name: str | None = Field(default=None, max_length=60)
+    role: Literal["admin", "editor", "viewer"] | None = None
+    password: str | None = Field(default=None, min_length=4, max_length=128)
+    enabled: bool | None = None
+
+
 class SplitIn(BaseModel):
     rows: int = Field(default=2, ge=1, le=4)
     columns: int = Field(default=2, ge=1, le=4)
@@ -199,6 +232,37 @@ class FrameIn(BaseModel):
 
 class CoverIn(BaseModel):
     at_ms: int = Field(ge=0)
+
+
+class ExtractAudioIn(BaseModel):
+    format: Literal["mp3", "wav"] = "mp3"
+
+
+class SubtitleSegmentIn(BaseModel):
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class SubtitleIn(BaseModel):
+    language: str = Field(default="zh", max_length=24)
+    label: str = Field(default="默认字幕", max_length=80)
+    source: Literal["manual", "import", "transcribe"] = "manual"
+    segments: list[SubtitleSegmentIn] = Field(default_factory=list, max_length=5000)
+    raw_text: str | None = Field(default=None, max_length=1_000_000)
+
+
+class SubtitleUpdateIn(BaseModel):
+    language: str | None = Field(default=None, max_length=24)
+    label: str | None = Field(default=None, max_length=80)
+    segments: list[SubtitleSegmentIn] | None = Field(default=None, max_length=5000)
+
+
+class TranscribeIn(BaseModel):
+    channel_id: str | None = Field(default=None, max_length=64)
+    model: str = Field(default="whisper-1", min_length=1, max_length=120)
+    language: str = Field(default="", max_length=24)
+    label: str = Field(default="", max_length=80)
 
 
 class PromptIn(BaseModel):

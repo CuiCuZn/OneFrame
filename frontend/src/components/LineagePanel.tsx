@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowDownRight, ArrowUpRight, CheckCircle2, GitBranch, Link2, Loader2 } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, CheckCircle2, GitBranch, Link2, Loader2, Music } from "lucide-react";
 import { api } from "../lib/api";
 import type { AssetLineage } from "../lib/types";
 import { Badge } from "./ui";
@@ -21,6 +21,7 @@ const TOOL_LABELS: Record<string, string> = {
   upscale: "放大",
   trim: "裁剪",
   frame: "抽帧",
+  extract_audio: "提取音轨",
 };
 
 export default function LineagePanel({
@@ -195,11 +196,17 @@ export default function LineagePanel({
                 className="lineage-row"
                 onClick={() => onOpenAsset?.(item.id)}
               >
-                <img src={item.thumb_url} alt="" />
+                {item.kind === "audio" ? (
+                  <div className="lineage-missing">
+                    <Music size={14} />
+                  </div>
+                ) : (
+                  <img src={item.thumb_url} alt="" />
+                )}
                 <div className="lineage-info">
                   <strong>{TOOL_LABELS[item.tool] || item.origin || "派生作品"}</strong>
                   <span>
-                    {item.kind === "video" ? "视频" : "图像"} · v{item.version}
+                    {item.kind === "video" ? "视频" : item.kind === "audio" ? "音频" : "图像"} · v{item.version}
                     {item.adopted ? " · 已采纳" : ""}
                   </span>
                 </div>

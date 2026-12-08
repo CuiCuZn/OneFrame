@@ -53,6 +53,19 @@ VIDEO_MIMES = {
     ".mov": "video/quicktime",
 }
 
+AUDIO_MIMES = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+}
+
+AUDIO_EXTS = {mime: ext for ext, mime in AUDIO_MIMES.items()}
+AUDIO_EXTS["audio/x-wav"] = ".wav"
+AUDIO_EXTS["audio/x-m4a"] = ".m4a"
+
 
 def _month_dir(root: Path) -> Path:
     now = datetime.now(UTC)
@@ -68,6 +81,14 @@ def sniff_mime(data: bytes, fallback: str = "application/octet-stream") -> str:
         return "image/jpeg"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+        return "audio/mpeg"
+    if data[:4] == b"OggS":
+        return "audio/ogg"
+    if data[:4] == b"fLaC":
+        return "audio/flac"
     if data[4:8] == b"ftyp":
         return "video/mp4"
     if data[:6] in (b"GIF87a", b"GIF89a"):
@@ -186,6 +207,82 @@ def adopt_video_file(temp_path: Path) -> dict[str, Any]:
     return record
 
 
+def probe_audio(source: Path) -> dict[str, Any]:
+    ffprobe = media_tool("ffprobe")
+    if not ffprobe:
+        return {}
+    command = [
+        ffprobe, "-v", "quiet", "-print_format", "json",
+        "-show_format", "-show_streams", str(source),
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+        payload = json.loads(result.stdout or b"{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    duration = 0.0
+    try:
+        duration = float(payload.get("format", {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    has_audio = any(s.get("codec_type") == "audio" for s in payload.get("streams", []))
+    return {"duration_ms": int(duration * 1000) if duration > 0 else 0, "has_audio": has_audio}
+
+
+def adopt_audio_file(temp_path: Path) -> dict[str, Any]:
+    suffix = temp_path.suffix.lower()
+    if suffix not in AUDIO_MIMES:
+        suffix = ".mp3"
+    folder = _month_dir(config.MEDIA_DIR)
+    target = folder / f"{datetime.now(UTC):%d}-{uuid.uuid4().hex[:12]}{suffix}"
+    shutil.move(str(temp_path), target)
+    info = probe_audio(target)
+    return {
+        "path": target.relative_to(config.DATA_DIR).as_posix(),
+        "bytes": target.stat().st_size,
+        "mime": AUDIO_MIMES[suffix],
+        "width": None,
+        "height": None,
+        "duration_ms": info.get("duration_ms") or None,
+        "thumb_path": None,
+    }
+
+
+def extract_audio_to_file(source: Path, target: Path, fmt: str = "mp3") -> None:
+    ffmpeg = media_tool("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("本机缺少 ffmpeg，无法提取音轨")
+    info = probe_audio(source)
+    if info and info.get("has_audio") is False:
+        raise ValueError("该视频不包含音轨")
+    if fmt == "wav":
+        command = [
+            ffmpeg, "-y", "-i", str(source), "-vn", "-acodec", "pcm_s16le",
+            "-ar", "16000", "-ac", "1", str(target),
+        ]
+    else:
+        command = [
+            ffmpeg, "-y", "-i", str(source), "-vn", "-c:a", "libmp3lame",
+            "-q:a", "4", str(target),
+        ]
+    _run_media(command, 120, "提取音轨")
+    if not target.exists() or target.stat().st_size == 0:
+        raise ValueError("未能提取出有效音频，请确认视频包含音轨")
+
+
+def extract_audio(source: Path, fmt: str = "mp3") -> dict[str, Any]:
+    suffix = ".wav" if fmt == "wav" else ".mp3"
+    workdir = Path(tempfile.mkdtemp(prefix="oneframe-audio-", dir=config.DATA_DIR))
+    target = workdir / f"track{suffix}"
+    try:
+        extract_audio_to_file(source, target, fmt="wav" if fmt == "wav" else "mp3")
+        if target.stat().st_size > config.MAX_ASSET_BYTES:
+            raise ValueError("提取后的音频超过单文件上限")
+        return adopt_audio_file(target)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
 def trim_video(source: Path, start_ms: int, end_ms: int, precise: bool = False) -> dict[str, Any]:
     ffmpeg = media_tool("ffmpeg")
     if not ffmpeg:
@@ -300,9 +397,14 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
 
 
 def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str, Any]:
-    mime = mime or sniff_mime(data)
+    suffix = Path(filename or "").suffix.lower()
+    sniffed = sniff_mime(data)
+    if not mime or mime == "application/octet-stream":
+        mime = AUDIO_MIMES.get(suffix) or VIDEO_MIMES.get(suffix) or sniffed
+    elif suffix in AUDIO_MIMES and not mime.startswith("audio/"):
+        mime = AUDIO_MIMES[suffix]
     digest = hashlib.sha256(data).hexdigest()[:12]
-    suffix = Path(filename or "").suffix.lower() or IMAGE_EXTS.get(mime, ".bin")
+    suffix = suffix or IMAGE_EXTS.get(mime) or AUDIO_EXTS.get(mime) or ".bin"
     folder = config.UPLOAD_DIR / f"{datetime.now(UTC):%Y%m}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{digest}-{uuid.uuid4().hex[:6]}{suffix}"
@@ -313,6 +415,7 @@ def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str
         "mime": mime,
         "width": None,
         "height": None,
+        "duration_ms": None,
         "thumb_path": None,
         "kind": "image",
     }
@@ -331,6 +434,11 @@ def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str
         poster = video_poster(path)
         if poster and poster.is_file():
             record["thumb_path"] = poster.relative_to(config.DATA_DIR).as_posix()
+    elif mime.startswith("audio/") or suffix in AUDIO_MIMES:
+        record["kind"] = "audio"
+        info = probe_audio(path)
+        if info.get("duration_ms"):
+            record["duration_ms"] = info["duration_ms"]
     return record
 
 

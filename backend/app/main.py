@@ -11,7 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import config, db
-from .api import assets, channels, generate, jobs, library, models, projects, prompts, system
+from .api import assets, auth, channels, generate, jobs, library, models, projects, prompts, subtitles, system
+from .core import auth as auth_core
 from .core import library as library_core
 from .core import worker
 from .errors import AppError
@@ -55,6 +56,20 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    if request.url.path.startswith("/api/"):
+        with db.connect() as conn:
+            user, status_code, code, detail = auth_core.check_access(conn, request)
+        request.state.user = user
+        if status_code is not None:
+            return JSONResponse(
+                status_code=status_code,
+                content={"detail": detail, "code": code},
+            )
+    return await call_next(request)
+
+
 @app.exception_handler(AppError)
 async def app_error_handler(_request: Request, exc: AppError):
     return JSONResponse(
@@ -63,7 +78,7 @@ async def app_error_handler(_request: Request, exc: AppError):
     )
 
 
-for module in (channels, models, projects, generate, jobs, assets, library, prompts, system):
+for module in (auth, channels, models, projects, generate, jobs, assets, subtitles, library, prompts, system):
     app.include_router(module.router)
 
 

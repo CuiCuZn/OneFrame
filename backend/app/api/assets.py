@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from .. import config, db
@@ -20,7 +20,7 @@ from ..core import library, lineage, storage
 from ..errors import Conflict, NotFound
 from . import projects as projects_api
 from .deps import get_conn
-from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
+from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, CoverIn, ExtractAudioIn, FrameIn, LockAssetIn, SplitIn, TrimIn, UpscaleIn
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -33,6 +33,12 @@ MEDIA_TYPES = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
 }
 
 
@@ -53,6 +59,9 @@ def serialize(row: dict) -> dict:
         "params": db.loads(row["params"], {}),
         "favorite": bool(row["favorite"]),
         "adopted": bool(row.get("adopted")),
+        "locked": bool(row.get("locked")),
+        "locked_at": row.get("locked_at"),
+        "locked_by": row.get("locked_by") or "",
         "tags": row["tags"],
         "origin": row["origin"],
         "job_id": row["job_id"],
@@ -213,6 +222,8 @@ def adopt_asset(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = _asset_or_404(conn, asset_id)
+    if not data.adopted and row.get("locked"):
+        raise Conflict("该版本已锁定为不可变定稿，请先解锁后再取消采纳")
     conn.execute(
         "UPDATE assets SET adopted = ? WHERE id = ?",
         (int(data.adopted), asset_id),
@@ -233,6 +244,29 @@ def adopt_asset(
         "library_item": lib_item,
         "library_created": lib_created,
     }
+
+
+@router.post("/{asset_id}/lock")
+def lock_asset(
+    asset_id: str,
+    data: LockAssetIn,
+    request: Request,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _asset_or_404(conn, asset_id)
+    user = getattr(request.state, "user", None)
+    actor = (user.get("display_name") or user.get("username") or "") if isinstance(user, dict) else ""
+    if data.locked:
+        conn.execute(
+            "UPDATE assets SET locked = 1, adopted = 1, locked_at = ?, locked_by = ? WHERE id = ?",
+            (db.now(), actor, asset_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE assets SET locked = 0, locked_at = NULL, locked_by = '' WHERE id = ?",
+            (asset_id,),
+        )
+    return serialize(_asset_or_404(conn, asset_id))
 
 
 @router.get("/{asset_id}/references.zip")
@@ -642,6 +676,8 @@ def set_cover(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     source, path, duration = _video_source(conn, asset_id)
+    if source.get("locked"):
+        raise Conflict("该视频版本已锁定为不可变定稿，请先解锁后再修改封面")
     if data.at_ms >= duration:
         raise Conflict("时间点超出视频时长")
     try:
@@ -674,11 +710,41 @@ def set_cover(
     return serialize(_asset_or_404(conn, asset_id))
 
 
+@router.post("/{asset_id}/extract-audio")
+def extract_audio_track(
+    asset_id: str,
+    data: ExtractAudioIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    source = _asset_or_404(conn, asset_id)
+    if source["kind"] != "video":
+        raise Conflict("只有视频素材支持提取音轨")
+    path = storage.resolve_media(source["path"])
+    if not path:
+        raise NotFound("源视频文件已丢失")
+    try:
+        record = storage.extract_audio(path, fmt=data.format)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    item = _insert_derived(
+        conn,
+        source,
+        record,
+        kind="audio",
+        origin="audio",
+        tool="extract_audio",
+        meta={"audio": {"format": data.format, "source_duration_ms": source.get("duration_ms")}},
+        version=1,
+    )
+    return {"item": item}
+
+
 @router.get("")
 def list_assets(
     kind: str = Query(default="", max_length=10),
     favorite: bool | None = None,
     adopted: bool | None = None,
+    locked: bool | None = None,
     project_id: str = Query(default="", max_length=64),
     folder_id: str = Query(default="", max_length=64),
     q: str = Query(default="", max_length=200),
@@ -698,6 +764,9 @@ def list_assets(
     if adopted is not None:
         clauses.append("adopted = ?")
         args.append(int(adopted))
+    if locked is not None:
+        clauses.append("locked = ?")
+        args.append(int(locked))
     if project_id == "__unassigned__":
         clauses.append("project_id IS NULL")
     elif project_id:
@@ -748,10 +817,12 @@ def asset_stats(conn: sqlite3.Connection = Depends(get_conn)):
     by_kind = db.rows(conn, "SELECT kind, COUNT(*) AS count FROM assets GROUP BY kind")
     favorite = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE favorite = 1") or 0
     adopted = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE adopted = 1") or 0
+    locked = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE locked = 1") or 0
     return {
         "total": db.scalar(conn, "SELECT COUNT(*) FROM assets") or 0,
         "favorite": favorite,
         "adopted": adopted,
+        "locked": locked,
         "by_kind": {row["kind"]: row["count"] for row in by_kind},
     }
 
@@ -766,6 +837,11 @@ def patch_asset(
     asset_id: str, data: AssetPatch, conn: sqlite3.Connection = Depends(get_conn)
 ):
     row = _asset_or_404(conn, asset_id)
+    if row.get("locked"):
+        if data.adopted is False:
+            raise Conflict("该版本已锁定为不可变定稿，请先解锁后再取消采纳")
+        if data.tags is not None and data.tags != row.get("tags"):
+            raise Conflict("该版本已锁定为不可变定稿，请先解锁后再修改标签")
     if data.favorite is not None:
         conn.execute("UPDATE assets SET favorite = ? WHERE id = ?", (int(data.favorite), asset_id))
     if data.adopted is not None:
@@ -798,6 +874,8 @@ def patch_asset(
 @router.delete("/{asset_id}")
 def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = _asset_or_404(conn, asset_id)
+    if row.get("locked"):
+        raise Conflict("该版本已锁定为不可变定稿，请先解锁后再删除")
     storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
     conn.execute("UPDATE projects SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,))
     conn.execute(

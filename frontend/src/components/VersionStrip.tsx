@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { GitCompare } from "lucide-react";
+import { GitCompare, Lock } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { Asset } from "../lib/types";
@@ -55,7 +55,10 @@ export default function VersionStrip({
           <div key={item.id} className={`version-item ${item.id === currentId ? "is-active" : ""}`}>
             <button type="button" onClick={() => onSelect(item)} title={`v${item.version} · ${TOOL_LABEL[item.tool] ?? item.tool}`}>
               <img src={item.thumb_url} alt="" loading="lazy" />
-              <span>v{item.version}</span>
+              <span>
+                {item.locked && <Lock size={10} style={{ marginRight: 2, verticalAlign: -1 }} />}
+                v{item.version}
+              </span>
             </button>
             <em>{TOOL_LABEL[item.tool] ?? item.tool ?? "版本"}</em>
             {onCompare && item.id !== currentId && (
