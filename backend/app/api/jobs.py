@@ -20,7 +20,7 @@ TERMINAL = ("succeeded", "failed", "canceled", "uncertain")
 JOB_ASSET_COLUMNS = (
     "id, job_id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes, "
     "favorite, adopted, tags, prompt, negative, model_name, params, meta, parent_id, root_id, tool, "
-    "version, created_at"
+    "version, project_id, folder_id, created_at"
 )
 
 
@@ -81,6 +81,8 @@ def _build_job(
         "channel_id": row.get("channel_id"),
         "channel_name": channel_name,
         "modality": row["modality"],
+        "project_id": row.get("project_id") or req.get("project_id"),
+        "folder_id": row.get("folder_id") or req.get("folder_id"),
         "status": row["status"],
         "stage": row["stage"],
         "progress": row["progress"],
@@ -162,6 +164,7 @@ def serialize_jobs_batch(conn: sqlite3.Connection, job_rows: list[dict]) -> list
 def list_jobs(
     status: str = Query(default="", max_length=40),
     modality: str = Query(default="", max_length=10),
+    project_id: str = Query(default="", max_length=64),
     q: str = Query(default="", max_length=200),
     limit: int = Query(default=30, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
@@ -177,6 +180,11 @@ def list_jobs(
     if modality:
         clauses.append("modality = ?")
         args.append(modality)
+    if project_id == "__unassigned__":
+        clauses.append("project_id IS NULL")
+    elif project_id:
+        clauses.append("project_id = ?")
+        args.append(project_id)
     if q:
         clauses.append("(model_name LIKE ? OR channel_name LIKE ? OR request LIKE ?)")
         like = f"%{q}%"

@@ -109,6 +109,8 @@ class GenerateIn(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
     mask: str | None = Field(default=None, max_length=12_000_000)
     matrix_id: str | None = Field(default=None, max_length=64)
+    project_id: str | None = Field(default=None, max_length=64)
+    folder_id: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def require_prompt_unless_tool(self):
@@ -134,6 +136,40 @@ class AssetPatch(BaseModel):
     width: int | None = Field(default=None, ge=1, le=16384)
     height: int | None = Field(default=None, ge=1, le=16384)
     duration_ms: int | None = Field(default=None, ge=1, le=86_400_000)
+    project_id: str | None = Field(default=None, max_length=64)
+    folder_id: str | None = Field(default=None, max_length=64)
+
+
+class AssignAssetsIn(BaseModel):
+    asset_ids: list[str] = Field(min_length=1, max_length=200)
+    project_id: str | None = Field(default=None, max_length=64)
+    folder_id: str | None = Field(default=None, max_length=64)
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+    cover_asset_id: str | None = Field(default=None, max_length=64)
+
+
+class ProjectPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=500)
+    cover_asset_id: str | None = Field(default=None, max_length=64)
+    status: Literal["active", "archived"] | None = None
+    sort_order: int | None = None
+
+
+class FolderIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    parent_id: str | None = Field(default=None, max_length=64)
+    cover_asset_id: str | None = Field(default=None, max_length=64)
+
+
+class FolderPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    cover_asset_id: str | None = Field(default=None, max_length=64)
+    sort_order: int | None = None
 
 
 class AdoptIn(BaseModel):

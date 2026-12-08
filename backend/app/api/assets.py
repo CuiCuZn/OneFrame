@@ -18,8 +18,9 @@ from fastapi.responses import FileResponse, Response
 from .. import config, db
 from ..core import library, lineage, storage
 from ..errors import Conflict, NotFound
+from . import projects as projects_api
 from .deps import get_conn
-from .schemas import AdoptIn, AssetPatch, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
+from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -59,6 +60,8 @@ def serialize(row: dict) -> dict:
         "root_id": row.get("root_id"),
         "tool": row.get("tool") or "",
         "version": row.get("version") or 1,
+        "project_id": row.get("project_id"),
+        "folder_id": row.get("folder_id"),
         "created_at": row["created_at"],
         "meta": meta,
         "url": f"/api/assets/{row['id']}/file",
@@ -415,8 +418,8 @@ def _insert_derived(
         INSERT INTO assets
           (id, kind, path, thumb_path, width, height, duration_ms, bytes, job_id, prompt,
            negative, model_id, model_name, params, origin, meta, parent_id, root_id, tool,
-           version, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           version, project_id, folder_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             asset_id,
@@ -439,6 +442,8 @@ def _insert_derived(
             root,
             tool,
             version,
+            source.get("project_id"),
+            source.get("folder_id"),
             db.now(),
         ),
     )
@@ -674,6 +679,8 @@ def list_assets(
     kind: str = Query(default="", max_length=10),
     favorite: bool | None = None,
     adopted: bool | None = None,
+    project_id: str = Query(default="", max_length=64),
+    folder_id: str = Query(default="", max_length=64),
     q: str = Query(default="", max_length=200),
     model: str = Query(default="", max_length=80),
     limit: int = Query(default=40, ge=1, le=200),
@@ -691,6 +698,16 @@ def list_assets(
     if adopted is not None:
         clauses.append("adopted = ?")
         args.append(int(adopted))
+    if project_id == "__unassigned__":
+        clauses.append("project_id IS NULL")
+    elif project_id:
+        clauses.append("project_id = ?")
+        args.append(project_id)
+    if folder_id == "__root__":
+        clauses.append("folder_id IS NULL")
+    elif folder_id:
+        clauses.append("folder_id = ?")
+        args.append(folder_id)
     if q:
         clauses.append("(prompt LIKE ? OR tags LIKE ? OR model_name LIKE ?)")
         like = f"%{q}%"
@@ -706,6 +723,24 @@ def list_assets(
         [*args, limit, offset],
     )
     return {"items": [serialize(row) for row in rows], "total": total}
+
+
+@router.post("/assign")
+def assign_assets(data: AssignAssetsIn, conn: sqlite3.Connection = Depends(get_conn)):
+    project_id, folder_id = projects_api.validate_target(conn, data.project_id, data.folder_id)
+    unique_ids = list(dict.fromkeys(data.asset_ids))
+    marks = ",".join("?" for _ in unique_ids)
+    updated = conn.execute(
+        f"UPDATE assets SET project_id = ?, folder_id = ? WHERE id IN ({marks})",
+        [project_id, folder_id, *unique_ids],
+    ).rowcount
+    if project_id:
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), project_id))
+    return {
+        "updated": int(updated or 0),
+        "project_id": project_id,
+        "folder_id": folder_id,
+    }
 
 
 @router.get("/stats")
@@ -741,6 +776,22 @@ def patch_asset(
         incoming = getattr(data, field)
         if incoming is not None and not (row.get(field) and int(row[field]) > 0):
             conn.execute(f"UPDATE assets SET {field} = ? WHERE id = ?", (int(incoming), asset_id))
+    fields = data.model_fields_set
+    if "project_id" in fields or "folder_id" in fields:
+        next_project = data.project_id if "project_id" in fields else row.get("project_id")
+        if "folder_id" in fields:
+            next_folder = data.folder_id
+        elif "project_id" in fields and next_project != row.get("project_id"):
+            next_folder = None
+        else:
+            next_folder = row.get("folder_id")
+        pid, fid = projects_api.validate_target(conn, next_project, next_folder)
+        conn.execute(
+            "UPDATE assets SET project_id = ?, folder_id = ? WHERE id = ?",
+            (pid, fid, asset_id),
+        )
+        if pid:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), pid))
     return serialize(_asset_or_404(conn, asset_id))
 
 
@@ -748,6 +799,10 @@ def patch_asset(
 def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = _asset_or_404(conn, asset_id)
     storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
+    conn.execute("UPDATE projects SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,))
+    conn.execute(
+        "UPDATE project_folders SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,)
+    )
     conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
     conn.execute(
         "DELETE FROM library_items WHERE source = 'asset' AND external_id = ?", (asset_id,)
@@ -800,8 +855,11 @@ def reuse_draft(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
 @router.post("/upload")
 def upload(
     files: list[UploadFile] = File(...),
+    project_id: str | None = Query(default=None, max_length=64),
+    folder_id: str | None = Query(default=None, max_length=64),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
+    pid, fid = projects_api.validate_target(conn, project_id, folder_id)
     created = []
     for upload_file in files[:8]:
         data = upload_file.file.read(config.MAX_UPLOAD_BYTES + 1)
@@ -811,12 +869,13 @@ def upload(
             continue
         record = storage.save_upload(upload_file.filename or "upload", data, upload_file.content_type)
         asset_id = db.new_id()
+        stamp = datetime.now(UTC).isoformat(timespec="seconds")
         conn.execute(
             """
             INSERT INTO assets
               (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
-               origin, meta, root_id, version, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?, 1, ?)
+               origin, meta, root_id, version, project_id, folder_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?, 1, ?, ?, ?)
             """,
             (
                 asset_id,
@@ -829,8 +888,12 @@ def upload(
                 record.get("bytes"),
                 db.dumps({"filename": upload_file.filename}),
                 asset_id,
-                datetime.now(UTC).isoformat(timespec="seconds"),
+                pid,
+                fid,
+                stamp,
             ),
         )
         created.append(serialize(_asset_or_404(conn, asset_id)))
+    if pid and created:
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), pid))
     return {"items": created}

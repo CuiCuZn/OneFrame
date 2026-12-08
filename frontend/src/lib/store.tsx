@@ -10,7 +10,7 @@ import {
 } from "react";
 import { api, ApiError } from "./api";
 import { applyTheme, persistTheme, resolveTheme, storedTheme, type ResolvedTheme, type ThemeMode } from "./theme";
-import type { Catalog, Channel, Job, Model } from "./types";
+import type { Catalog, Channel, Job, Model, Project } from "./types";
 
 export interface Toast {
   id: number;
@@ -22,6 +22,9 @@ interface StoreValue {
   catalog: Catalog | null;
   models: Model[];
   channels: Channel[];
+  projects: Project[];
+  activeProjectId: string;
+  setActiveProjectId: (id: string) => void;
   settings: Record<string, string>;
   activeJobs: Job[];
   activeJobCount: number;
@@ -33,6 +36,7 @@ interface StoreValue {
   refresh: () => Promise<void>;
   refreshModels: () => Promise<void>;
   refreshChannels: () => Promise<void>;
+  refreshProjects: () => Promise<void>;
   refreshActiveJobs: () => Promise<Job[]>;
   saveSetting: (key: string, value: string) => Promise<void>;
   theme: ThemeMode;
@@ -46,6 +50,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectIdState] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("of.activeProjectId") || "";
+    } catch {
+      return "";
+    }
+  });
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [activeJobs, setActiveJobs] = useState<Job[]>([]);
   const [activeJobCount, setActiveJobCount] = useState(0);
@@ -93,12 +105,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
 
+  const setActiveProjectId = useCallback((id: string) => {
+    setActiveProjectIdState(id);
+    try {
+      if (id) window.localStorage.setItem("of.activeProjectId", id);
+      else window.localStorage.removeItem("of.activeProjectId");
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const refreshModels = useCallback(async () => {
     setModels(await api.models.list());
   }, []);
 
   const refreshChannels = useCallback(async () => {
     setChannels(await api.channels.list());
+  }, []);
+
+  const refreshProjects = useCallback(async () => {
+    try {
+      const data = await api.projects.list({ include_folders: true });
+      setProjects(data.items);
+      setActiveProjectIdState((current) => {
+        if (!current) return "";
+        return data.items.some((item) => item.id === current) ? current : "";
+      });
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   const refreshActiveJobs = useCallback(async () => {
@@ -127,16 +162,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextCatalog, nextModels, nextChannels, nextSettings] = await Promise.all([
+      const [nextCatalog, nextModels, nextChannels, nextSettings, nextProjects] = await Promise.all([
         api.catalog(),
         api.models.list(),
         api.channels.list(),
         api.settings.get(),
+        api.projects.list({ include_folders: true }).catch(() => ({ items: [], unassigned_assets: 0 })),
       ]);
       setCatalog(nextCatalog);
       setModels(nextModels);
       setChannels(nextChannels);
       setSettings(nextSettings);
+      setProjects(nextProjects.items);
+      setActiveProjectIdState((current) =>
+        current && !nextProjects.items.some((item) => item.id === current) ? "" : current,
+      );
       setError(null);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "初始化失败");
@@ -159,6 +199,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       catalog,
       models,
       channels,
+      projects,
+      activeProjectId,
+      setActiveProjectId,
       settings,
       activeJobs,
       activeJobCount,
@@ -170,6 +213,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh,
       refreshModels,
       refreshChannels,
+      refreshProjects,
       refreshActiveJobs,
       saveSetting,
       theme,
@@ -180,6 +224,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       catalog,
       models,
       channels,
+      projects,
+      activeProjectId,
+      setActiveProjectId,
       settings,
       activeJobs,
       activeJobCount,
@@ -191,6 +238,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh,
       refreshModels,
       refreshChannels,
+      refreshProjects,
       refreshActiveJobs,
       saveSetting,
       theme,

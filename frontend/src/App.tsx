@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  FolderKanban,
   History,
   Images,
   LayoutGrid,
@@ -20,6 +21,7 @@ import { useStore } from "./lib/store";
 import { Button, IconButton, ToastHost } from "./components/ui";
 import TaskCenter from "./components/TaskCenter";
 import Studio from "./pages/Studio";
+import Projects from "./pages/Projects";
 import Models from "./pages/Models";
 import Library from "./pages/Library";
 import Gallery from "./pages/Gallery";
@@ -29,6 +31,7 @@ import SettingsPage from "./pages/Settings";
 
 const ICONS: Record<string, typeof Sparkles> = {
   studio: Sparkles,
+  projects: FolderKanban,
   models: Boxes,
   library: Images,
   gallery: LayoutGrid,
@@ -39,12 +42,25 @@ const ICONS: Record<string, typeof Sparkles> = {
 
 export default function App() {
   const [route, navigate] = useHashRoute();
-  const { loading, error, models, channels, activeJobCount, refresh, resolvedTheme, setTheme } = useStore();
+  const {
+    loading,
+    error,
+    models,
+    channels,
+    projects,
+    activeProjectId,
+    setActiveProjectId,
+    activeJobCount,
+    refresh,
+    resolvedTheme,
+    setTheme,
+  } = useStore();
   const [taskOpen, setTaskOpen] = useState(false);
   const active = activeJobCount;
 
   const meta = ROUTES.find((item) => item.id === route) ?? ROUTES[0];
   const realChannels = channels.filter((channel) => channel.protocol !== "mock").length;
+  const activeProjects = projects.filter((project) => project.status === "active");
 
   return (
     <div className="app">
@@ -101,6 +117,30 @@ export default function App() {
             <em>{meta.hint}</em>
           </div>
           <div className="top-actions">
+            {projects.length > 0 && (
+              <label className="project-switcher" title="当前创作归属项目">
+                <FolderKanban size={14} />
+                <select
+                  className="project-switcher-select"
+                  value={activeProjectId}
+                  onChange={(event) => setActiveProjectId(event.target.value)}
+                >
+                  <option value="">不限项目</option>
+                  {activeProjects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                  {projects
+                    .filter((project) => project.status === "archived")
+                    .map((project) => (
+                      <option key={project.id} value={project.id}>
+                        [归档] {project.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
             {active > 0 && (
               <span className="live-pill">
                 <Activity size={14} />
@@ -150,6 +190,7 @@ export default function App() {
           {!loading && !error && (
             <>
               {route === "studio" && <Studio onGoModels={() => navigate("models")} />}
+              {route === "projects" && <Projects onGoStudio={() => navigate("studio")} />}
               {route === "models" && <Models />}
               {route === "library" && <Library onUse={() => navigate("studio")} />}
               {route === "gallery" && <Gallery />}

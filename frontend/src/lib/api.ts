@@ -15,6 +15,9 @@ import type {
   Model,
   Modality,
   Price,
+  Project,
+  ProjectFolder,
+  ProjectList,
   PromptEnhanceResult,
   PromptItem,
   Stats,
@@ -122,6 +125,39 @@ export const api = {
     remove: (id: string) => request<{ ok: boolean }>(`/api/models/${id}`, { method: "DELETE" }),
   },
 
+  projects: {
+    list: (params: { status?: string; include_folders?: boolean } = {}) => {
+      const query = new URLSearchParams();
+      if (params.status) query.set("status", params.status);
+      if (params.include_folders) query.set("include_folders", "true");
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      return request<ProjectList>(`/api/projects${suffix}`);
+    },
+    get: (id: string) => request<Project>(`/api/projects/${id}`),
+    create: (body: { name: string; description?: string; cover_asset_id?: string | null }) =>
+      request<Project>("/api/projects", json(body)),
+    patch: (
+      id: string,
+      body: {
+        name?: string;
+        description?: string;
+        cover_asset_id?: string | null;
+        status?: "active" | "archived";
+        sort_order?: number;
+      },
+    ) => request<Project>(`/api/projects/${id}`, patch(body)),
+    remove: (id: string) => request<{ ok: boolean }>(`/api/projects/${id}`, { method: "DELETE" }),
+    createFolder: (projectId: string, body: { name: string; parent_id?: string | null }) =>
+      request<ProjectFolder>(`/api/projects/${projectId}/folders`, json(body)),
+    patchFolder: (
+      projectId: string,
+      folderId: string,
+      body: { name?: string; cover_asset_id?: string | null; sort_order?: number },
+    ) => request<ProjectFolder>(`/api/projects/${projectId}/folders/${folderId}`, patch(body)),
+    removeFolder: (projectId: string, folderId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/folders/${folderId}`, { method: "DELETE" }),
+  },
+
   generate: (body: GenerateRequest) => request<GenerateResult>("/api/generate", json(body)),
   compilePrompt: (body: Record<string, unknown>) =>
     request<{ prompt: string; negative: string; refs: { index: number; role: string; title: string }[] }>(
@@ -130,10 +166,13 @@ export const api = {
     ),
 
   jobs: {
-    list: (params: { status?: string; modality?: string; q?: string; limit?: number; offset?: number } = {}) => {
+    list: (
+      params: { status?: string; modality?: string; project_id?: string; q?: string; limit?: number; offset?: number } = {},
+    ) => {
       const query = new URLSearchParams();
       if (params.status) query.set("status", params.status);
       if (params.modality) query.set("modality", params.modality);
+      if (params.project_id) query.set("project_id", params.project_id);
       if (params.q) query.set("q", params.q);
       query.set("limit", String(params.limit ?? 30));
       query.set("offset", String(params.offset ?? 0));
@@ -147,16 +186,34 @@ export const api = {
   },
 
   assets: {
-    list: (params: { kind?: string; favorite?: boolean; adopted?: boolean; q?: string; limit?: number; offset?: number } = {}) => {
+    list: (
+      params: {
+        kind?: string;
+        favorite?: boolean;
+        adopted?: boolean;
+        project_id?: string;
+        folder_id?: string;
+        q?: string;
+        limit?: number;
+        offset?: number;
+      } = {},
+    ) => {
       const query = new URLSearchParams();
       if (params.kind) query.set("kind", params.kind);
       if (params.favorite !== undefined) query.set("favorite", String(params.favorite));
       if (params.adopted !== undefined) query.set("adopted", String(params.adopted));
+      if (params.project_id) query.set("project_id", params.project_id);
+      if (params.folder_id) query.set("folder_id", params.folder_id);
       if (params.q) query.set("q", params.q);
       query.set("limit", String(params.limit ?? 40));
       query.set("offset", String(params.offset ?? 0));
       return request<AssetList>(`/api/assets?${query.toString()}`);
     },
+    assign: (body: { asset_ids: string[]; project_id: string | null; folder_id?: string | null }) =>
+      request<{ updated: number; project_id: string | null; folder_id: string | null }>(
+        "/api/assets/assign",
+        json(body),
+      ),
     get: (id: string) => request<Asset>(`/api/assets/${id}`),
     refs: (id: string) => request<{ items: AssetRef[] }>(`/api/assets/${id}/refs`),
     lineage: (id: string) => request<AssetLineage>(`/api/assets/${id}/lineage`),
@@ -181,14 +238,27 @@ export const api = {
       request<{ root_id: string; current_id: string; items: Asset[] }>(`/api/assets/${id}/versions`),
     patch: (
       id: string,
-      body: { favorite?: boolean; adopted?: boolean; tags?: string; width?: number; height?: number; duration_ms?: number },
+      body: {
+        favorite?: boolean;
+        adopted?: boolean;
+        tags?: string;
+        width?: number;
+        height?: number;
+        duration_ms?: number;
+        project_id?: string | null;
+        folder_id?: string | null;
+      },
     ) => request<Asset>(`/api/assets/${id}`, patch(body)),
     remove: (id: string) => request<{ ok: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
     draft: (id: string) => request<{ prompt: string; negative: string; model_id: string | null; params: Record<string, unknown>; refs: unknown[] }>(`/api/assets/${id}/draft`),
-    upload: async (files: File[]) => {
+    upload: async (files: File[], opts?: { project_id?: string | null; folder_id?: string | null }) => {
       const form = new FormData();
       files.forEach((file) => form.append("files", file));
-      return request<{ items: Asset[] }>("/api/assets/upload", { method: "POST", body: form });
+      const query = new URLSearchParams();
+      if (opts?.project_id) query.set("project_id", opts.project_id);
+      if (opts?.folder_id) query.set("folder_id", opts.folder_id);
+      const suffix = query.toString() ? `?${query.toString()}` : "";
+      return request<{ items: Asset[] }>(`/api/assets/upload${suffix}`, { method: "POST", body: form });
     },
   },
 

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import config, db
-from .api import assets, channels, generate, jobs, library, models, prompts, system
+from .api import assets, channels, generate, jobs, library, models, projects, prompts, system
 from .core import library as library_core
 from .core import worker
 from .errors import AppError
@@ -63,7 +63,7 @@ async def app_error_handler(_request: Request, exc: AppError):
     )
 
 
-for module in (channels, models, generate, jobs, assets, library, prompts, system):
+for module in (channels, models, projects, generate, jobs, assets, library, prompts, system):
     app.include_router(module.router)
 
 

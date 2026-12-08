@@ -66,9 +66,10 @@ function stamp(value: string | null): string {
 }
 
 export default function Records() {
-  const { refreshActiveJobs, toast } = useStore();
+  const { projects, activeProjectId, refreshActiveJobs, toast } = useStore();
   const [status, setStatus] = useState("");
   const [modality, setModality] = useState("");
+  const [projectFilter, setProjectFilter] = useState(() => activeProjectId || "");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [items, setItems] = useState<Job[]>([]);
@@ -90,6 +91,7 @@ export default function Records() {
         const data = await api.jobs.list({
           status,
           modality,
+          project_id: projectFilter || undefined,
           q: debouncedQuery,
           limit: PAGE_SIZE,
           offset: nextOffset,
@@ -111,7 +113,7 @@ export default function Records() {
         if (!silent) setLoading(false);
       }
     },
-    [status, modality, debouncedQuery, toast],
+    [status, modality, projectFilter, debouncedQuery, toast],
   );
 
   useEffect(() => {
@@ -204,6 +206,22 @@ export default function Records() {
         <Chip active={modality === "video"} onClick={() => setModality(modality === "video" ? "" : "video")}>
           视频
         </Chip>
+        {projects.length > 0 && (
+          <select
+            className="select select-compact"
+            value={projectFilter}
+            onChange={(event) => setProjectFilter(event.target.value)}
+            title="按项目筛选记录"
+          >
+            <option value="">所有项目</option>
+            <option value="__unassigned__">未归类</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        )}
         <div className="search">
           <Search size={15} />
           <input
@@ -251,6 +269,11 @@ export default function Records() {
                     {job.channel_name && (
                       <span className="record-vendor-badge" title={`厂商：${job.channel_name}`}>
                         {job.channel_name}
+                      </span>
+                    )}
+                    {job.project_id && (
+                      <span className="record-project-badge">
+                        {projects.find((p) => p.id === job.project_id)?.name || "项目"}
                       </span>
                     )}
                     <span className="record-model-name">{job.model_name || "未命名模型"}</span>

@@ -61,12 +61,39 @@ CREATE TABLE IF NOT EXISTS models (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  cover_asset_id TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  meta TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_folders (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  parent_id TEXT,
+  cover_asset_id TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_folders_project ON project_folders(project_id, sort_order, created_at);
+
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
   model_id TEXT,
   model_name TEXT NOT NULL DEFAULT '',
   channel_name TEXT NOT NULL DEFAULT '',
   modality TEXT NOT NULL DEFAULT 'image',
+  project_id TEXT,
+  folder_id TEXT,
   request TEXT NOT NULL,
   status TEXT NOT NULL,
   stage TEXT NOT NULL DEFAULT '',
@@ -114,6 +141,8 @@ CREATE TABLE IF NOT EXISTS assets (
   root_id TEXT,
   tool TEXT NOT NULL DEFAULT '',
   version INTEGER NOT NULL DEFAULT 1,
+  project_id TEXT,
+  folder_id TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assets_created ON assets(created_at DESC);
@@ -466,6 +495,73 @@ def _migrate_v7(conn: sqlite3.Connection, source: Path | None = None) -> None:
         lineage.backfill_refs(conn)
 
 
+def _migrate_v8(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v8 adds projects, project_folders and nullable project/folder links on assets and jobs."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    asset_columns = set(_table_columns(conn, "assets"))
+    job_columns = set(_table_columns(conn, "jobs"))
+    needs_projects = "projects" not in tables or "project_folders" not in tables
+    needs_asset_cols = not ({"project_id", "folder_id"} <= asset_columns)
+    needs_job_cols = not ({"project_id", "folder_id"} <= job_columns)
+
+    if needs_projects or needs_asset_cols or needs_job_cols:
+        _backup_copy(conn, source or config.DB_PATH, ".v7.bak")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS projects (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          cover_asset_id TEXT,
+          status TEXT NOT NULL DEFAULT 'active',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          meta TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_folders (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          parent_id TEXT,
+          cover_asset_id TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    for column, ddl in (
+        ("project_id", "ALTER TABLE assets ADD COLUMN project_id TEXT"),
+        ("folder_id", "ALTER TABLE assets ADD COLUMN folder_id TEXT"),
+    ):
+        if column not in asset_columns:
+            conn.execute(ddl)
+    for column, ddl in (
+        ("project_id", "ALTER TABLE jobs ADD COLUMN project_id TEXT"),
+        ("folder_id", "ALTER TABLE jobs ADD COLUMN folder_id TEXT"),
+    ):
+        if column not in job_columns:
+            conn.execute(ddl)
+
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status, updated_at DESC)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_project_folders_project "
+        "ON project_folders(project_id, sort_order, created_at)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(folder_id, created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC)")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -479,16 +575,20 @@ def init_db() -> None:
         _migrate_jobs_v5(conn)
         _migrate_v6(conn)
         _migrate_v7(conn)
+        _migrate_v8(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_adopted ON assets(adopted, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(folder_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '7') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '8') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 

@@ -55,7 +55,18 @@ interface DraftPayload {
 }
 
 export default function Studio({ onGoModels }: Props) {
-  const { catalog, models, settings, refreshActiveJobs, toast } = useStore();
+  const {
+    catalog,
+    models,
+    projects,
+    activeProjectId,
+    setActiveProjectId,
+    refreshProjects,
+    settings,
+    refreshActiveJobs,
+    toast,
+  } = useStore();
+  const [folderId, setFolderId] = useState("");
   const [modality, setModality] = usePersistentState<"image" | "video">("of.modality", "image");
   const [modelId, setModelId] = useState("");
   const [prompt, setPrompt] = usePersistentState("of.prompt", "");
@@ -111,6 +122,22 @@ export default function Studio({ onGoModels }: Props) {
     () => pool.find((item) => item.id === modelId) ?? pool.find((item) => item.available) ?? pool[0],
     [pool, modelId],
   );
+  const activeProject = useMemo(
+    () => projects.find((item) => item.id === activeProjectId) ?? null,
+    [projects, activeProjectId],
+  );
+  const projectFolders = activeProject?.folders ?? [];
+
+  useEffect(() => {
+    if (!activeProject) {
+      setFolderId("");
+      return;
+    }
+    if (folderId && !projectFolders.some((item) => item.id === folderId)) {
+      setFolderId("");
+    }
+  }, [activeProject, projectFolders, folderId]);
+
   const slots = catalog?.roles ?? [];
   const features = model?.caps.features ?? [];
   const showRefs = (model?.caps.max_refs ?? 0) > 0;
@@ -719,7 +746,10 @@ export default function Studio({ onGoModels }: Props) {
         params,
         refs: showRefs ? refInputs : [],
         style,
+        project_id: activeProjectId || null,
+        folder_id: activeProjectId && folderId ? folderId : null,
       });
+      if (activeProjectId) void refreshProjects();
       const job = await api.jobs.get(result.job_id);
       try {
         const saved = JSON.parse(window.localStorage.getItem(ACTIVE_JOBS_KEY) || "[]") as string[];
@@ -877,6 +907,43 @@ export default function Studio({ onGoModels }: Props) {
               {model && !model.available && <Badge tone="error">{model.reason || "不可用"}</Badge>}
               {model && model.available && availableModels.length > 0 && (
                 <Badge tone="neutral">{model.channel_name}</Badge>
+              )}
+              {projects.length > 0 && (
+                <div className="studio-project-target">
+                  <select
+                    className="select select-compact"
+                    value={activeProjectId}
+                    onChange={(event) => {
+                      setActiveProjectId(event.target.value);
+                      setFolderId("");
+                    }}
+                    title="生成结果自动归属到所选项目"
+                  >
+                    <option value="">归属：未归类</option>
+                    {projects
+                      .filter((project) => project.status === "active" || project.id === activeProjectId)
+                      .map((project) => (
+                        <option key={project.id} value={project.id}>
+                          项目：{project.name}
+                        </option>
+                      ))}
+                  </select>
+                  {activeProject && projectFolders.length > 0 && (
+                    <select
+                      className="select select-compact"
+                      value={folderId}
+                      onChange={(event) => setFolderId(event.target.value)}
+                      title="生成结果保存到指定文件夹"
+                    >
+                      <option value="">根目录</option>
+                      {projectFolders.map((folder) => (
+                        <option key={folder.id} value={folder.id}>
+                          📁 {folder.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
               )}
             </div>
 

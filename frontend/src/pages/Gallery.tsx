@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  FolderKanban,
   GitCompare,
   Grid2X2,
   ImageOff,
@@ -50,10 +51,11 @@ function hasAssetRefs(asset: Asset): boolean {
 }
 
 export default function Gallery() {
-  const { toast } = useStore();
+  const { projects, activeProjectId, refreshProjects, toast } = useStore();
   const [kind, setKind] = useState("");
   const [favorite, setFavorite] = useState(false);
   const [adoptedOnly, setAdoptedOnly] = useState(false);
+  const [projectFilter, setProjectFilter] = useState(() => activeProjectId || "");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [items, setItems] = useState<Asset[]>([]);
@@ -90,6 +92,7 @@ export default function Gallery() {
           q: debouncedQuery,
           favorite: favorite ? true : undefined,
           adopted: adoptedOnly ? true : undefined,
+          project_id: projectFilter || undefined,
           limit: 32,
           offset: nextOffset,
         });
@@ -102,7 +105,7 @@ export default function Gallery() {
         setLoading(false);
       }
     },
-    [kind, debouncedQuery, favorite, adoptedOnly, toast],
+    [kind, debouncedQuery, favorite, adoptedOnly, projectFilter, toast],
   );
 
   useEffect(() => {
@@ -163,6 +166,40 @@ export default function Gallery() {
       }
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "采纳操作失败", "error");
+    }
+  };
+
+  const updateAssetProject = async (asset: Asset, nextProjectId: string | null, nextFolderId: string | null) => {
+    try {
+      const updated = await api.assets.patch(asset.id, {
+        project_id: nextProjectId,
+        folder_id: nextFolderId,
+      });
+      setItems((current) => {
+        if (projectFilter === "__unassigned__" && updated.project_id) {
+          return current.filter((row) => row.id !== updated.id);
+        }
+        if (projectFilter && projectFilter !== "__unassigned__" && updated.project_id !== projectFilter) {
+          return current.filter((row) => row.id !== updated.id);
+        }
+        return current.map((row) => (row.id === updated.id ? updated : row));
+      });
+      if (detail?.id === updated.id) setDetail(updated);
+      void refreshProjects();
+      toast(nextProjectId ? "已更新归属项目" : "已移出项目", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "更新项目归属失败", "error");
+    }
+  };
+
+  const setAsProjectCover = async (asset: Asset) => {
+    if (!asset.project_id) return;
+    try {
+      await api.projects.patch(asset.project_id, { cover_asset_id: asset.id });
+      void refreshProjects();
+      toast("已设为项目封面", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "设置封面失败", "error");
     }
   };
 
@@ -291,11 +328,12 @@ export default function Gallery() {
 
       <div className="filter-bar">
         <Chip
-          active={!kind && !favorite && !adoptedOnly}
+          active={!kind && !favorite && !adoptedOnly && !projectFilter}
           onClick={() => {
             setKind("");
             setFavorite(false);
             setAdoptedOnly(false);
+            setProjectFilter("");
           }}
         >
           全部 <span className="faint">{total}</span>
@@ -312,6 +350,22 @@ export default function Gallery() {
         <Chip active={favorite} onClick={() => setFavorite((value) => !value)}>
           <Star size={12} /> 收藏
         </Chip>
+        {projects.length > 0 && (
+          <select
+            className="select select-compact"
+            value={projectFilter}
+            onChange={(event) => setProjectFilter(event.target.value)}
+            title="按项目筛选作品"
+          >
+            <option value="">所有项目</option>
+            <option value="__unassigned__">未归类</option>
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name} ({project.asset_count})
+              </option>
+            ))}
+          </select>
+        )}
         <div className="spacer" />
         <div className="search">
           <Search size={15} />
@@ -459,6 +513,51 @@ export default function Gallery() {
                 <b>文件</b>
                 <span>{detail.bytes ? `${(detail.bytes / 1024 / 1024).toFixed(2)} MB` : "—"}</span>
               </div>
+              {projects.length > 0 && (
+                <div className="lb-project-box">
+                  <div className="row" style={{ gap: 6 }}>
+                    <FolderKanban size={13} className="faint" />
+                    <select
+                      className="select select-compact"
+                      style={{ flex: 1 }}
+                      value={detail.project_id ?? ""}
+                      onChange={(event) => {
+                        const nextPid = event.target.value || null;
+                        void updateAssetProject(detail, nextPid, null);
+                      }}
+                    >
+                      <option value="">未归类</option>
+                      {projects.map((project) => (
+                        <option key={project.id} value={project.id}>
+                          {project.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {detail.project_id && (
+                    <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                      <select
+                        className="select select-compact"
+                        style={{ flex: 1 }}
+                        value={detail.folder_id ?? ""}
+                        onChange={(event) =>
+                          void updateAssetProject(detail, detail.project_id ?? null, event.target.value || null)
+                        }
+                      >
+                        <option value="">项目根目录</option>
+                        {(projects.find((p) => p.id === detail.project_id)?.folders ?? []).map((folder) => (
+                          <option key={folder.id} value={folder.id}>
+                            📁 {folder.name}
+                          </option>
+                        ))}
+                      </select>
+                      <Button size="sm" variant="ghost" onClick={() => void setAsProjectCover(detail)}>
+                        设为封面
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {detail.prompt && (

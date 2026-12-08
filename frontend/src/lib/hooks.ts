@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export const ROUTES = [
   { id: "studio", label: "创作台", hint: "提示词、参考图与生成" },
+  { id: "projects", label: "项目", hint: "按项目与文件夹组织素材与任务" },
   { id: "models", label: "模型与密钥", hint: "接入厂商，管理模型" },
   { id: "library", label: "参考库", hint: "姿势、服装、人物与上传素材" },
   { id: "gallery", label: "作品库", hint: "历史结果、收藏与复用" },

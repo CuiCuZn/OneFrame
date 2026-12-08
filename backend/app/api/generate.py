@@ -17,6 +17,7 @@ from ..errors import Conflict, Unsupported
 from ..providers import RefImage
 from ..providers import catalog as protocol_catalog
 from ..providers import preset_catalog
+from . import projects as projects_api
 from .deps import get_conn
 from .schemas import CompileIn, GenerateIn
 
@@ -93,10 +94,11 @@ def generate(data: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)):
     prompt_text = data.prompt.strip()
     count = data.count
 
+    source_row: dict | None = None
     if tool:
         source_id = str(options.get("source_asset_id") or "")
-        source = db.one(conn, "SELECT * FROM assets WHERE id = ?", (source_id,))
-        if not source or source.get("kind") != "image":
+        source_row = db.one(conn, "SELECT * FROM assets WHERE id = ?", (source_id,))
+        if not source_row or source_row.get("kind") != "image":
             raise Conflict("工具需要一张有效的源图片")
         if not any(ref.get("asset_id") == source_id for ref in refs_payload):
             refs_payload.append(
@@ -112,6 +114,13 @@ def generate(data: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)):
         count = 1
     elif not prompt_text:
         raise Conflict("请先填写提示词")
+
+    req_project_id = data.project_id
+    req_folder_id = data.folder_id
+    if not req_project_id and not req_folder_id and source_row:
+        req_project_id = source_row.get("project_id")
+        req_folder_id = source_row.get("folder_id")
+    project_id, folder_id = projects_api.validate_target(conn, req_project_id, req_folder_id)
 
     job_id = db.new_id()
     mask_bytes: bytes | None = None
@@ -159,16 +168,20 @@ def generate(data: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)):
         "options": options,
         "mask_path": mask_path,
         "matrix_id": data.matrix_id,
+        "project_id": project_id,
+        "folder_id": folder_id,
     }
     conn.execute(
-        "INSERT INTO jobs(id, model_id, model_name, channel_name, modality, request, status, stage, channel_id, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'queued', '排队中', ?, ?)",
+        "INSERT INTO jobs(id, model_id, model_name, channel_name, modality, project_id, folder_id, request, status, stage, channel_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', '排队中', ?, ?)",
         (
             job_id,
             data.model_id,
             row["name"],
             model.get("channel_name") or "",
             row["modality"],
+            project_id,
+            folder_id,
             db.dumps(snapshot),
             model["channel_id"],
             db.now(),

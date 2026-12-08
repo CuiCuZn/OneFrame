@@ -84,6 +84,8 @@ export interface JobAsset {
   root_id?: string | null;
   tool?: string;
   version?: number;
+  project_id?: string | null;
+  folder_id?: string | null;
   url: string;
   thumb_url: string;
   poster_url?: string;
@@ -110,6 +112,8 @@ export interface Job {
   channel_id?: string;
   channel_name?: string;
   modality: Modality;
+  project_id?: string | null;
+  folder_id?: string | null;
   status: "queued" | "submitting" | "running" | "succeeded" | "failed" | "canceled" | "uncertain";
   stage: string;
   progress: number;
@@ -152,6 +156,8 @@ export interface Asset {
   root_id: string | null;
   tool: string;
   version: number;
+  project_id?: string | null;
+  folder_id?: string | null;
   created_at: string;
   meta: Record<string, unknown>;
   url: string;
@@ -393,6 +399,44 @@ export interface GenerateRequest {
   options?: Record<string, unknown>;
   mask?: string;
   matrix_id?: string;
+  project_id?: string | null;
+  folder_id?: string | null;
+}
+
+export interface ProjectFolder {
+  id: string;
+  project_id: string;
+  name: string;
+  parent_id: string | null;
+  cover_asset_id: string | null;
+  cover_url: string;
+  sort_order: number;
+  asset_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  cover_asset_id: string | null;
+  cover_url: string;
+  status: "active" | "archived";
+  sort_order: number;
+  meta: Record<string, unknown>;
+  asset_count: number;
+  adopted_count: number;
+  job_count: number;
+  folder_count: number;
+  folders?: ProjectFolder[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectList {
+  items: Project[];
+  unassigned_assets: number;
 }
 
 export interface GenerateResult {

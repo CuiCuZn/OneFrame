@@ -582,15 +582,24 @@ class JobRunner:
             asset_id = db.new_id()
             asset_root = root_id or asset_id
             asset_version = (next_version + index) if root_id else 1
+            asset_project_id = request.get("project_id") or None
+            asset_folder_id = request.get("folder_id") or None
             created_at = db.now()
             with db.connect() as conn:
+                if not asset_project_id and parent_id:
+                    parent_row = db.one(
+                        conn, "SELECT project_id, folder_id FROM assets WHERE id = ?", (parent_id,)
+                    )
+                    if parent_row:
+                        asset_project_id = parent_row.get("project_id")
+                        asset_folder_id = parent_row.get("folder_id")
                 conn.execute(
                     """
                     INSERT INTO assets
                       (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
                        job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
-                       parent_id, root_id, tool, version, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)
+                       parent_id, root_id, tool, version, project_id, folder_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         asset_id,
@@ -625,9 +634,16 @@ class JobRunner:
                         asset_root,
                         request.get("tool", ""),
                         asset_version,
+                        asset_project_id,
+                        asset_folder_id,
                         created_at,
                     ),
                 )
+                if asset_project_id:
+                    conn.execute(
+                        "UPDATE projects SET updated_at = ? WHERE id = ?",
+                        (created_at, asset_project_id),
+                    )
                 if refs_snapshot:
                     lineage.record_refs(conn, asset_id, refs_snapshot, created_at=created_at)
             assets.append(asset_id)
