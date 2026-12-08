@@ -5,6 +5,8 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  Clapperboard,
+  Film,
   FolderKanban,
   History,
   Images,
@@ -18,6 +20,7 @@ import {
   Sun,
   UserRound,
   Wifi,
+  Workflow,
 } from "lucide-react";
 import { api, ApiError } from "./lib/api";
 import { ROUTES, useHashRoute } from "./lib/hooks";
@@ -26,6 +29,9 @@ import { Button, Field, IconButton, ToastHost } from "./components/ui";
 import TaskCenter from "./components/TaskCenter";
 import Studio from "./pages/Studio";
 import Projects from "./pages/Projects";
+import Director from "./pages/Director";
+import TimelinePage from "./pages/Timeline";
+import CanvasPage from "./pages/Canvas";
 import Models from "./pages/Models";
 import Library from "./pages/Library";
 import Gallery from "./pages/Gallery";
@@ -36,6 +42,9 @@ import SettingsPage from "./pages/Settings";
 const ICONS: Record<string, typeof Sparkles> = {
   studio: Sparkles,
   projects: FolderKanban,
+  director: Clapperboard,
+  timeline: Film,
+  canvas: Workflow,
   models: Boxes,
   library: Images,
   gallery: LayoutGrid,
@@ -279,6 +288,9 @@ export default function App() {
             <>
               {route === "studio" && <Studio onGoModels={() => navigate("models")} />}
               {route === "projects" && <Projects onGoStudio={() => navigate("studio")} />}
+              {route === "director" && <Director onGoStudio={() => navigate("studio")} onGoProjects={() => navigate("projects")} />}
+              {route === "timeline" && <TimelinePage onGoProjects={() => navigate("projects")} />}
+              {route === "canvas" && <CanvasPage onGoProjects={() => navigate("projects")} />}
               {route === "models" && <Models />}
               {route === "library" && <Library onUse={() => navigate("studio")} />}
               {route === "gallery" && <Gallery />}

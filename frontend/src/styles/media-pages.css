@@ -2353,3 +2353,622 @@
   border-top: 1px solid var(--line);
 }
 
+/* ── Director Storyboard (D3-M1) ────────────────────────────────────────── */
+.director-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.director-scenes {
+  padding: 12px;
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+}
+
+.scene-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scene-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--fill-1);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.scene-card:hover {
+  border-color: var(--line-2);
+}
+
+.scene-card.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--fill-1));
+}
+
+.scene-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.scene-chapter {
+  font-size: 10.5px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scene-actions {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.scene-card:hover .scene-actions {
+  opacity: 1;
+}
+
+.scene-heading {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.scene-meta {
+  display: flex;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.director-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.director-scene-head {
+  padding: 12px 14px;
+}
+
+.director-scene-body {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+  white-space: pre-wrap;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.director-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.shot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shot-card {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px;
+}
+
+.shot-preview {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--fill-1);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.shot-preview img,
+.shot-preview video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shot-preview-empty {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.shot-preview-badges {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  gap: 5px;
+}
+
+.shot-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.shot-top-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shot-title-input {
+  flex: 1;
+  min-width: 110px;
+  height: 30px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.shot-dur-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.shot-dur-box .input {
+  width: 52px;
+  height: 30px;
+  padding: 0 6px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.shot-prompt-area {
+  font-size: 12px;
+  line-height: 1.5;
+  min-height: 54px;
+}
+
+.shot-dialogue-input {
+  height: 30px;
+  font-size: 12px;
+}
+
+.shot-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.candidate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 10px;
+}
+
+.candidate-tile {
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--fill-1);
+  overflow: hidden;
+  padding: 0;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+}
+
+.candidate-tile.is-hero {
+  border-color: var(--accent);
+}
+
+.candidate-tile img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+}
+
+.candidate-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+}
+
+@media (max-width: 960px) {
+  .director-layout,
+  .shot-card {
+    grid-template-columns: 1fr;
+  }
+  .director-scenes {
+    position: static;
+    max-height: none;
+  }
+}
+
+/* ── Nonlinear Timeline Editor (D3-M2) ──────────────────────────────────── */
+.timeline-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.timeline-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(300px, 0.9fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.timeline-preview-card {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.timeline-stage {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0a0a0c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timeline-stage img,
+.timeline-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.timeline-stage-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.timeline-sub-overlay {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 86%;
+  padding: 5px 12px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: pre-wrap;
+}
+
+.timeline-transport {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.timeline-inspector {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.timeline-ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.rendered-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line));
+  background: color-mix(in srgb, var(--ok) 8%, var(--fill-1));
+}
+
+.timeline-tracks-panel {
+  overflow-x: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timeline-ruler-row,
+.timeline-track-row {
+  display: flex;
+  align-items: stretch;
+  min-width: max-content;
+}
+
+.timeline-track-label {
+  width: 158px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-right: 1px solid var(--line);
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.timeline-ruler {
+  position: relative;
+  height: 28px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.ruler-tick {
+  position: absolute;
+  top: 6px;
+  font-size: 10.5px;
+  color: var(--faint);
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+  user-select: none;
+}
+
+.playhead-pin {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.timeline-lane {
+  position: relative;
+  height: 56px;
+  background: var(--fill-1);
+  border-radius: 0 8px 8px 0;
+  border: 1px solid var(--line);
+  border-left: 0;
+}
+
+.timeline-lane.is-muted {
+  opacity: 0.45;
+}
+
+.playhead-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--accent);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.tl-clip {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  border-radius: 7px;
+  border: 1px solid var(--line-2);
+  padding: 0 7px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 11.5px;
+  text-align: left;
+  z-index: 2;
+}
+
+.tl-clip-video {
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+
+.tl-clip-audio {
+  background: color-mix(in srgb, #16a34a 22%, var(--panel));
+}
+
+.tl-clip-subtitle {
+  background: color-mix(in srgb, #d97706 22%, var(--panel));
+}
+
+.tl-clip.is-selected {
+  outline: 2px solid var(--accent);
+  z-index: 3;
+}
+
+.tl-clip-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.tl-clip-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-clip-dur {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--faint);
+  flex-shrink: 0;
+}
+
+@media (max-width: 960px) {
+  .timeline-top {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Free Node-Graph Canvas (D3-M3) ─────────────────────────────────────── */
+.canvas-shell {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.canvas-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--fill-1);
+}
+
+.canvas-viewport {
+  position: relative;
+  height: calc(100vh - 230px);
+  min-height: 520px;
+  overflow: auto;
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-color: var(--bg);
+}
+
+.canvas-stage {
+  position: relative;
+  width: 2400px;
+  height: 1600px;
+}
+
+.canvas-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.canvas-edge-path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  opacity: 0.72;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.canvas-edge-path:hover {
+  stroke-width: 3.4;
+  opacity: 1;
+}
+
+.canvas-node {
+  position: absolute;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+}
+
+.canvas-node.is-connecting {
+  outline: 2px solid var(--accent);
+}
+
+.canvas-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  background: var(--fill-1);
+  border-radius: 12px 12px 0 0;
+  cursor: grab;
+  color: var(--text-2);
+}
+
+.canvas-node-head:active {
+  cursor: grabbing;
+}
+
+.canvas-node-title {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+}
+
+.canvas-node-body {
+  padding: 9px;
+}
+
+.canvas-node-img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+}
+
+.canvas-node-img-empty {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 7px;
+  border: 1px dashed var(--line-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--faint);
+}
+

@@ -194,6 +194,87 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 
+CREATE TABLE IF NOT EXISTS story_scenes (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  chapter TEXT NOT NULL DEFAULT '',
+  scene_no INTEGER NOT NULL DEFAULT 1,
+  heading TEXT NOT NULL,
+  location TEXT NOT NULL DEFAULT '',
+  time_of_day TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no);
+
+CREATE TABLE IF NOT EXISTS storyboard_shots (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  scene_id TEXT NOT NULL REFERENCES story_scenes(id) ON DELETE CASCADE,
+  shot_no INTEGER NOT NULL DEFAULT 1,
+  title TEXT NOT NULL DEFAULT '',
+  shot_size TEXT NOT NULL DEFAULT '中景',
+  camera_angle TEXT NOT NULL DEFAULT '平视',
+  camera_move TEXT NOT NULL DEFAULT '固定',
+  duration_ms INTEGER NOT NULL DEFAULT 4000,
+  prompt TEXT NOT NULL DEFAULT '',
+  dialogue TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '',
+  ref_asset_ids TEXT NOT NULL DEFAULT '[]',
+  hero_asset_id TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no);
+CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS shot_assets (
+  shot_id TEXT NOT NULL REFERENCES storyboard_shots(id) ON DELETE CASCADE,
+  asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'candidate',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (shot_id, asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_shot_assets_asset ON shot_assets(asset_id);
+
+CREATE TABLE IF NOT EXISTS timelines (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '主时间线',
+  width INTEGER NOT NULL DEFAULT 1280,
+  height INTEGER NOT NULL DEFAULT 720,
+  fps INTEGER NOT NULL DEFAULT 24,
+  tracks TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timelines_project ON timelines(project_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS timeline_snapshots (
+  id TEXT PRIMARY KEY,
+  timeline_id TEXT NOT NULL REFERENCES timelines(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  tracks TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_snapshots_tl ON timeline_snapshots(timeline_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS canvases (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL DEFAULT '创意画布',
+  nodes TEXT NOT NULL DEFAULT '[]',
+  edges TEXT NOT NULL DEFAULT '[]',
+  viewport TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS library_items (
   id TEXT PRIMARY KEY,
   source TEXT NOT NULL DEFAULT 'folder',
@@ -670,6 +751,139 @@ def _migrate_v10(conn: sqlite3.Connection, source: Path | None = None) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
 
 
+def _migrate_v11(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v11 adds story_scenes, storyboard_shots and shot_assets for D3-M1 Director."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if not ({"story_scenes", "storyboard_shots", "shot_assets"} <= tables):
+        _backup_copy(conn, source or config.DB_PATH, ".v10.bak")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS story_scenes (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          chapter TEXT NOT NULL DEFAULT '',
+          scene_no INTEGER NOT NULL DEFAULT 1,
+          heading TEXT NOT NULL,
+          location TEXT NOT NULL DEFAULT '',
+          time_of_day TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL DEFAULT '',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS storyboard_shots (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          scene_id TEXT NOT NULL REFERENCES story_scenes(id) ON DELETE CASCADE,
+          shot_no INTEGER NOT NULL DEFAULT 1,
+          title TEXT NOT NULL DEFAULT '',
+          shot_size TEXT NOT NULL DEFAULT '中景',
+          camera_angle TEXT NOT NULL DEFAULT '平视',
+          camera_move TEXT NOT NULL DEFAULT '固定',
+          duration_ms INTEGER NOT NULL DEFAULT 4000,
+          prompt TEXT NOT NULL DEFAULT '',
+          dialogue TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          ref_asset_ids TEXT NOT NULL DEFAULT '[]',
+          hero_asset_id TEXT,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS shot_assets (
+          shot_id TEXT NOT NULL REFERENCES storyboard_shots(id) ON DELETE CASCADE,
+          asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+          role TEXT NOT NULL DEFAULT 'candidate',
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (shot_id, asset_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_shot_assets_asset ON shot_assets(asset_id)")
+
+
+def _migrate_v12(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v12 adds timelines and timeline_snapshots tables for D3-M2 nonlinear editing."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if not ({"timelines", "timeline_snapshots"} <= tables):
+        _backup_copy(conn, source or config.DB_PATH, ".v11.bak")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS timelines (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL DEFAULT '主时间线',
+          width INTEGER NOT NULL DEFAULT 1280,
+          height INTEGER NOT NULL DEFAULT 720,
+          fps INTEGER NOT NULL DEFAULT 24,
+          tracks TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS timeline_snapshots (
+          id TEXT PRIMARY KEY,
+          timeline_id TEXT NOT NULL REFERENCES timelines(id) ON DELETE CASCADE,
+          label TEXT NOT NULL DEFAULT '',
+          tracks TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_timelines_project ON timelines(project_id, updated_at DESC)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_timeline_snapshots_tl ON timeline_snapshots(timeline_id, created_at DESC)"
+    )
+
+
+def _migrate_v13(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v13 adds canvases table for D3-M3 free node-graph canvas."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "canvases" not in tables:
+        _backup_copy(conn, source or config.DB_PATH, ".v12.bak")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS canvases (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL DEFAULT '创意画布',
+          nodes TEXT NOT NULL DEFAULT '[]',
+          edges TEXT NOT NULL DEFAULT '[]',
+          viewport TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -686,6 +900,9 @@ def init_db() -> None:
         _migrate_v8(conn)
         _migrate_v9(conn)
         _migrate_v10(conn)
+        _migrate_v11(conn)
+        _migrate_v12(conn)
+        _migrate_v13(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
@@ -698,10 +915,19 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_subtitles_asset ON asset_subtitles(asset_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_shot_assets_asset ON shot_assets(asset_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_timelines_project ON timelines(project_id, updated_at DESC)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_timeline_snapshots_tl ON timeline_snapshots(timeline_id, created_at DESC)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '10') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '13') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 

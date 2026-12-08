@@ -644,6 +644,45 @@ class JobRunner:
                         "UPDATE projects SET updated_at = ? WHERE id = ?",
                         (created_at, asset_project_id),
                     )
+                shot_id = request.get("shot_id")
+                if shot_id:
+                    shot_row = db.one(
+                        conn, "SELECT id, hero_asset_id FROM storyboard_shots WHERE id = ?", (shot_id,)
+                    )
+                    if shot_row:
+                        role = "video" if kind == "video" else "keyframe"
+                        conn.execute(
+                            """
+                            INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(shot_id, asset_id) DO UPDATE SET role = excluded.role
+                            """,
+                            (shot_id, asset_id, role, created_at),
+                        )
+                        if not shot_row.get("hero_asset_id") or kind == "video":
+                            conn.execute(
+                                "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
+                                (asset_id, created_at, shot_id),
+                            )
+                canvas_id = request.get("canvas_id")
+                canvas_node_id = request.get("canvas_node_id")
+                if canvas_id and canvas_node_id:
+                    c_row = db.one(conn, "SELECT nodes FROM canvases WHERE id = ?", (canvas_id,))
+                    if c_row:
+                        c_nodes = db.loads(c_row.get("nodes"), [])
+                        changed = False
+                        for node in c_nodes:
+                            if isinstance(node, dict) and node.get("id") == canvas_node_id:
+                                nd = dict(node.get("data") or {})
+                                nd["output_asset_id"] = asset_id
+                                node["data"] = nd
+                                changed = True
+                                break
+                        if changed:
+                            conn.execute(
+                                "UPDATE canvases SET nodes = ?, updated_at = ? WHERE id = ?",
+                                (db.dumps(c_nodes), created_at, canvas_id),
+                            )
                 if refs_snapshot:
                     lineage.record_refs(conn, asset_id, refs_snapshot, created_at=created_at)
             assets.append(asset_id)

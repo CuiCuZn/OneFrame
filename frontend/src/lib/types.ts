@@ -181,7 +181,8 @@ export type AssetOrigin =
   | "split"
   | "trimmed"
   | "frame"
-  | "audio";
+  | "audio"
+  | "rendered";
 
 export interface SubtitleSegment {
   start_ms: number;
@@ -484,6 +485,148 @@ export interface AuthStatus {
   auth_enabled: boolean;
   has_admin: boolean;
   user: AuthUser | null;
+}
+
+export interface StoryboardShotCandidate extends AssetLineageBrief {
+  role: "keyframe" | "video" | "candidate";
+}
+
+export interface StoryboardShot {
+  id: string;
+  project_id: string;
+  scene_id: string;
+  shot_no: number;
+  title: string;
+  shot_size: string;
+  camera_angle: string;
+  camera_move: string;
+  duration_ms: number;
+  prompt: string;
+  dialogue: string;
+  notes: string;
+  ref_asset_ids: string[];
+  ref_assets: AssetLineageBrief[];
+  hero_asset_id: string | null;
+  hero_asset: AssetLineageBrief | null;
+  candidates: StoryboardShotCandidate[];
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoryScene {
+  id: string;
+  project_id: string;
+  chapter: string;
+  scene_no: number;
+  heading: string;
+  location: string;
+  time_of_day: string;
+  summary: string;
+  body: string;
+  sort_order: number;
+  shots: StoryboardShot[];
+  shot_count: number;
+  duration_ms: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoryboardData {
+  project_id: string;
+  project_name: string;
+  scenes: StoryScene[];
+  scene_count: number;
+  shot_count: number;
+  total_duration_ms: number;
+  grammar: {
+    shot_sizes: string[];
+    camera_angles: string[];
+    camera_moves: string[];
+  };
+}
+
+export interface TimelineClip {
+  id: string;
+  asset_id: string | null;
+  shot_id: string | null;
+  label: string;
+  start_ms: number;
+  duration_ms: number;
+  trim_start_ms: number;
+  volume: number;
+  text: string;
+}
+
+export interface TimelineTrack {
+  id: string;
+  kind: "video" | "audio" | "subtitle";
+  name: string;
+  muted: boolean;
+  clips: TimelineClip[];
+}
+
+export interface TimelineSnapshot {
+  id: string;
+  label: string;
+  created_at: string;
+}
+
+export interface Timeline {
+  id: string;
+  project_id: string;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  tracks: TimelineTrack[];
+  clip_count: number;
+  duration_ms: number;
+  asset_map?: Record<string, AssetLineageBrief>;
+  snapshots?: TimelineSnapshot[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type CanvasNodeType = "note" | "prompt" | "asset" | "generate";
+
+export interface CanvasNode {
+  id: string;
+  type: CanvasNodeType;
+  title: string;
+  x: number;
+  y: number;
+  data: Record<string, unknown>;
+}
+
+export interface CanvasEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+}
+
+export interface CanvasBoard {
+  id: string;
+  project_id: string;
+  name: string;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  viewport: { x?: number; y?: number; zoom?: number };
+  node_count: number;
+  edge_count: number;
+  asset_map?: Record<string, AssetLineageBrief>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface McpInfo {
+  name: string;
+  version: string;
+  protocol_version: string;
+  endpoint: string;
+  tools: { name: string; description: string }[];
+  client_config: Record<string, unknown>;
 }
 
 export interface GenerateResult {

@@ -881,6 +881,7 @@ def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     conn.execute(
         "UPDATE project_folders SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,)
     )
+    conn.execute("UPDATE storyboard_shots SET hero_asset_id = NULL WHERE hero_asset_id = ?", (asset_id,))
     conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
     conn.execute(
         "DELETE FROM library_items WHERE source = 'asset' AND external_id = ?", (asset_id,)

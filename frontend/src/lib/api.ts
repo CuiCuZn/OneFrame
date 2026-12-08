@@ -5,6 +5,9 @@ import type {
   AssetRef,
   AuthStatus,
   AuthUser,
+  CanvasBoard,
+  CanvasEdge,
+  CanvasNode,
   Caps,
   Catalog,
   Channel,
@@ -14,6 +17,7 @@ import type {
   JobList,
   LibraryFacets,
   LibraryItem,
+  McpInfo,
   Model,
   Modality,
   Price,
@@ -23,9 +27,14 @@ import type {
   PromptEnhanceResult,
   PromptItem,
   Stats,
+  StoryScene,
+  StoryboardData,
+  StoryboardShot,
   SubtitleSegment,
   SubtitleTrack,
   SystemInfo,
+  Timeline,
+  TimelineTrack,
   UserRole,
 } from "./types";
 
@@ -180,6 +189,167 @@ export const api = {
     ) => request<ProjectFolder>(`/api/projects/${projectId}/folders/${folderId}`, patch(body)),
     removeFolder: (projectId: string, folderId: string) =>
       request<{ ok: boolean }>(`/api/projects/${projectId}/folders/${folderId}`, { method: "DELETE" }),
+    exportBundleUrl: (projectId: string) => `/api/projects/${projectId}/export.zip`,
+  },
+
+  canvases: {
+    list: (projectId: string) =>
+      request<{ items: CanvasBoard[] }>(`/api/projects/${projectId}/canvases`),
+    create: (projectId: string, body: { name?: string } = {}) =>
+      request<CanvasBoard>(`/api/projects/${projectId}/canvases`, json(body)),
+    get: (projectId: string, canvasId: string) =>
+      request<CanvasBoard>(`/api/projects/${projectId}/canvases/${canvasId}`),
+    update: (
+      projectId: string,
+      canvasId: string,
+      body: { name?: string; nodes?: CanvasNode[]; edges?: CanvasEdge[]; viewport?: Record<string, unknown> },
+    ) => request<CanvasBoard>(`/api/projects/${projectId}/canvases/${canvasId}`, put(body)),
+    remove: (projectId: string, canvasId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/canvases/${canvasId}`, { method: "DELETE" }),
+    runNode: (
+      projectId: string,
+      canvasId: string,
+      nodeId: string,
+      body: { model_id?: string; aspect_ratio?: string; resolution?: string } = {},
+    ) =>
+      request<{ job_id: string; node_id: string; prompt: string; ref_count: number }>(
+        `/api/projects/${projectId}/canvases/${canvasId}/nodes/${nodeId}/run`,
+        json(body),
+      ),
+  },
+
+  mcp: {
+    info: () => request<McpInfo>("/api/mcp/info"),
+  },
+
+  storyboard: {
+    get: (projectId: string) => request<StoryboardData>(`/api/projects/${projectId}/storyboard`),
+    importScript: (
+      projectId: string,
+      body: { mode: "fountain" | "novel"; text: string; auto_shots?: boolean; replace_existing?: boolean },
+    ) =>
+      request<{ imported_scenes: number; imported_shots: number; storyboard: StoryboardData }>(
+        `/api/projects/${projectId}/storyboard/import`,
+        json(body),
+      ),
+    exportFountainUrl: (projectId: string) => `/api/projects/${projectId}/storyboard/export.fountain`,
+    createScene: (
+      projectId: string,
+      body: { chapter?: string; heading: string; location?: string; time_of_day?: string; summary?: string; body?: string },
+    ) => request<StoryScene>(`/api/projects/${projectId}/scenes`, json(body)),
+    patchScene: (
+      projectId: string,
+      sceneId: string,
+      body: { chapter?: string; heading?: string; location?: string; time_of_day?: string; summary?: string; body?: string; sort_order?: number },
+    ) => request<StoryScene>(`/api/projects/${projectId}/scenes/${sceneId}`, patch(body)),
+    deleteScene: (projectId: string, sceneId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/scenes/${sceneId}`, { method: "DELETE" }),
+    createShot: (
+      projectId: string,
+      sceneId: string,
+      body: {
+        title?: string;
+        shot_size?: string;
+        camera_angle?: string;
+        camera_move?: string;
+        duration_ms?: number;
+        prompt?: string;
+        dialogue?: string;
+        notes?: string;
+        ref_asset_ids?: string[];
+        hero_asset_id?: string | null;
+      } = {},
+    ) => request<StoryboardShot>(`/api/projects/${projectId}/scenes/${sceneId}/shots`, json(body)),
+    patchShot: (
+      projectId: string,
+      shotId: string,
+      body: {
+        title?: string;
+        shot_size?: string;
+        camera_angle?: string;
+        camera_move?: string;
+        duration_ms?: number;
+        prompt?: string;
+        dialogue?: string;
+        notes?: string;
+        ref_asset_ids?: string[];
+        hero_asset_id?: string | null;
+        sort_order?: number;
+      },
+    ) => request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}`, patch(body)),
+    deleteShot: (projectId: string, shotId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/shots/${shotId}`, { method: "DELETE" }),
+    reorderShots: (projectId: string, sceneId: string, shotIds: string[]) =>
+      request<StoryScene>(`/api/projects/${projectId}/shots/reorder`, json({ scene_id: sceneId, shot_ids: shotIds })),
+    bindAsset: (
+      projectId: string,
+      shotId: string,
+      body: { asset_id: string; role?: "keyframe" | "video" | "candidate"; set_hero?: boolean },
+    ) => request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}/assets`, json(body)),
+    unbindAsset: (projectId: string, shotId: string, assetId: string) =>
+      request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}/assets/${assetId}`, {
+        method: "DELETE",
+      }),
+    generateShot: (
+      projectId: string,
+      shotId: string,
+      body: {
+        model_id: string;
+        prompt?: string;
+        negative?: string;
+        aspect_ratio?: string;
+        resolution?: string;
+        duration?: number;
+        use_hero_as_first_frame?: boolean;
+        style?: string;
+      },
+    ) =>
+      request<GenerateResult & { shot_id: string }>(
+        `/api/projects/${projectId}/shots/${shotId}/generate`,
+        json(body),
+      ),
+  },
+
+  timelines: {
+    list: (projectId: string) =>
+      request<{ items: Timeline[] }>(`/api/projects/${projectId}/timelines`),
+    create: (
+      projectId: string,
+      body: { name?: string; width?: number; height?: number; fps?: number; from_storyboard?: boolean } = {},
+    ) => request<Timeline>(`/api/projects/${projectId}/timelines`, json(body)),
+    get: (projectId: string, timelineId: string) =>
+      request<Timeline>(`/api/projects/${projectId}/timelines/${timelineId}`),
+    update: (
+      projectId: string,
+      timelineId: string,
+      body: {
+        name?: string;
+        width?: number;
+        height?: number;
+        fps?: number;
+        tracks?: TimelineTrack[];
+        save_snapshot?: boolean;
+        snapshot_label?: string;
+      },
+    ) => request<Timeline>(`/api/projects/${projectId}/timelines/${timelineId}`, put(body)),
+    remove: (projectId: string, timelineId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/timelines/${timelineId}`, {
+        method: "DELETE",
+      }),
+    syncStoryboard: (projectId: string, timelineId: string) =>
+      request<Timeline>(`/api/projects/${projectId}/timelines/${timelineId}/sync-storyboard`, {
+        method: "POST",
+      }),
+    restoreSnapshot: (projectId: string, timelineId: string, snapshotId: string) =>
+      request<Timeline>(
+        `/api/projects/${projectId}/timelines/${timelineId}/snapshots/${snapshotId}/restore`,
+        { method: "POST" },
+      ),
+    render: (projectId: string, timelineId: string) =>
+      request<{ item: Asset; subtitle_id: string | null }>(
+        `/api/projects/${projectId}/timelines/${timelineId}/render`,
+        { method: "POST" },
+      ),
   },
 
   generate: (body: GenerateRequest) => request<GenerateResult>("/api/generate", json(body)),

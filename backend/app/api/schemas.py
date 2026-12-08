@@ -210,6 +210,136 @@ class UserPatchIn(BaseModel):
     enabled: bool | None = None
 
 
+class SceneIn(BaseModel):
+    chapter: str = Field(default="", max_length=120)
+    heading: str = Field(min_length=1, max_length=200)
+    location: str = Field(default="", max_length=120)
+    time_of_day: str = Field(default="", max_length=40)
+    summary: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=40000)
+
+
+class ScenePatch(BaseModel):
+    chapter: str | None = Field(default=None, max_length=120)
+    heading: str | None = Field(default=None, min_length=1, max_length=200)
+    location: str | None = Field(default=None, max_length=120)
+    time_of_day: str | None = Field(default=None, max_length=40)
+    summary: str | None = Field(default=None, max_length=500)
+    body: str | None = Field(default=None, max_length=40000)
+    sort_order: int | None = None
+
+
+class StoryImportIn(BaseModel):
+    mode: Literal["fountain", "novel"] = "fountain"
+    text: str = Field(min_length=1, max_length=200_000)
+    auto_shots: bool = True
+    replace_existing: bool = False
+
+
+class ShotIn(BaseModel):
+    title: str = Field(default="", max_length=120)
+    shot_size: str = Field(default="中景", max_length=40)
+    camera_angle: str = Field(default="平视", max_length=40)
+    camera_move: str = Field(default="固定", max_length=40)
+    duration_ms: int = Field(default=4000, ge=500, le=120_000)
+    prompt: str = Field(default="", max_length=4000)
+    dialogue: str = Field(default="", max_length=2000)
+    notes: str = Field(default="", max_length=1000)
+    ref_asset_ids: list[str] = Field(default_factory=list, max_length=12)
+    hero_asset_id: str | None = Field(default=None, max_length=64)
+
+
+class ShotPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    shot_size: str | None = Field(default=None, max_length=40)
+    camera_angle: str | None = Field(default=None, max_length=40)
+    camera_move: str | None = Field(default=None, max_length=40)
+    duration_ms: int | None = Field(default=None, ge=500, le=120_000)
+    prompt: str | None = Field(default=None, max_length=4000)
+    dialogue: str | None = Field(default=None, max_length=2000)
+    notes: str | None = Field(default=None, max_length=1000)
+    ref_asset_ids: list[str] | None = Field(default=None, max_length=12)
+    hero_asset_id: str | None = Field(default=None, max_length=64)
+    sort_order: int | None = None
+
+
+class ShotReorderIn(BaseModel):
+    scene_id: str = Field(min_length=1, max_length=64)
+    shot_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class ShotAssetBindIn(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=64)
+    role: Literal["keyframe", "video", "candidate"] = "candidate"
+    set_hero: bool = False
+
+
+class ShotGenerateIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    prompt: str = Field(default="", max_length=8000)
+    negative: str = Field(default="", max_length=4000)
+    aspect_ratio: str = Field(default="16:9", max_length=16)
+    resolution: str = Field(default="1K", max_length=16)
+    duration: int | None = Field(default=None, ge=2, le=30)
+    use_hero_as_first_frame: bool = True
+    style: str = Field(default="none", max_length=40)
+
+
+class TimelineClipIn(BaseModel):
+    id: str = Field(default="", max_length=64)
+    asset_id: str | None = Field(default=None, max_length=64)
+    shot_id: str | None = Field(default=None, max_length=64)
+    label: str = Field(default="", max_length=120)
+    start_ms: int = Field(default=0, ge=0)
+    duration_ms: int = Field(default=4000, ge=100, le=3_600_000)
+    trim_start_ms: int = Field(default=0, ge=0)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    text: str = Field(default="", max_length=2000)
+
+
+class TimelineTrackIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    kind: Literal["video", "audio", "subtitle"]
+    name: str = Field(min_length=1, max_length=80)
+    muted: bool = False
+    clips: list[TimelineClipIn] = Field(default_factory=list, max_length=500)
+
+
+class TimelineCreateIn(BaseModel):
+    name: str = Field(default="主时间线", min_length=1, max_length=80)
+    width: int = Field(default=1280, ge=320, le=3840)
+    height: int = Field(default=720, ge=240, le=2160)
+    fps: int = Field(default=24, ge=12, le=60)
+    from_storyboard: bool = False
+
+
+class TimelineUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    width: int | None = Field(default=None, ge=320, le=3840)
+    height: int | None = Field(default=None, ge=240, le=2160)
+    fps: int | None = Field(default=None, ge=12, le=60)
+    tracks: list[TimelineTrackIn] | None = None
+    save_snapshot: bool = False
+    snapshot_label: str = Field(default="", max_length=120)
+
+
+class CanvasCreateIn(BaseModel):
+    name: str = Field(default="创意画布", min_length=1, max_length=80)
+
+
+class CanvasUpdateIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    nodes: list[dict[str, Any]] | None = None
+    edges: list[dict[str, Any]] | None = None
+    viewport: dict[str, Any] | None = None
+
+
+class CanvasRunNodeIn(BaseModel):
+    model_id: str | None = Field(default=None, max_length=64)
+    aspect_ratio: str | None = Field(default=None, max_length=16)
+    resolution: str | None = Field(default=None, max_length=16)
+
+
 class SplitIn(BaseModel):
     rows: int = Field(default=2, ge=1, le=4)
     columns: int = Field(default=2, ge=1, le=4)

@@ -518,6 +518,9 @@ function ProjectWorkspace({
             <Button variant="ghost" icon={<Pencil size={15} />} onClick={onEditProject}>
               编辑
             </Button>
+            <a className="btn btn-ghost" href={api.projects.exportBundleUrl(project.id)}>
+              <Archive size={15} /> 离线打包
+            </a>
             <Button
               variant="soft"
               icon={<Upload size={15} />}
