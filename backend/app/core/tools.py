@@ -67,7 +67,8 @@ SHEET_PROMPTS = {
 
 def character_prompt(options: dict[str, Any]) -> str:
     mode = str(options.get("mode") or "view")
-    preset = str(options.get("preset") or ("character" if mode == "sheet" else "front"))
+    default_presets = {"sheet": "character", "view": "front", "expression": "neutral"}
+    preset = str(options.get("preset") or default_presets.get(mode, "front"))
     if mode == "sheet":
         # Backward compatibility: earlier clients sent preset="front" in sheet mode.
         if preset in ("", "front"):
@@ -129,7 +130,7 @@ def validate_tool(
         raise Unsupported("该工具只支持图像模型")
     if not options.get("source_asset_id"):
         raise Unsupported("缺少源图片")
-    if ref_count > int(model.get("caps", {}).get("max_refs", 0)):
+    if ref_count > int((model.get("caps") or {}).get("max_refs") or 0):
         raise Unsupported("当前模型参考图数量不足")
     if tool == "inpaint":
         if "inpaint" not in model.get("caps", {}).get("features", []):

@@ -5,12 +5,15 @@ from __future__ import annotations
 import io
 import json
 import sqlite3
+import tempfile
 import zipfile
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
+from starlette.background import BackgroundTask
 
 from .. import config, db
 from ..core import lineage, router as routing, storage, storyboard as sb
@@ -148,8 +151,16 @@ def update_canvas(
 ):
     row = _canvas_or_404(conn, project_id, canvas_id)
     name = (data.name.strip() if data.name is not None else row["name"]) or "创意画布"
-    nodes = data.nodes if data.nodes is not None else db.loads(row.get("nodes"), [])
-    edges = data.edges if data.edges is not None else db.loads(row.get("edges"), [])
+    nodes = (
+        [n.model_dump() for n in data.nodes]
+        if data.nodes is not None
+        else db.loads(row.get("nodes"), [])
+    )
+    edges = (
+        [e.model_dump() for e in data.edges]
+        if data.edges is not None
+        else db.loads(row.get("edges"), [])
+    )
     viewport = data.viewport if data.viewport is not None else db.loads(row.get("viewport"), {})
     conn.execute(
         """
@@ -363,58 +374,71 @@ def export_project_bundle(
     canvases = db.rows(conn, "SELECT * FROM canvases WHERE project_id = ? ORDER BY updated_at DESC", (project_id,))
     assets = db.rows(conn, "SELECT * FROM assets WHERE project_id = ? ORDER BY created_at DESC", (project_id,))
 
-    buf = io.BytesIO()
+    config.ensure_dirs()
+    tmp = tempfile.NamedTemporaryFile(
+        prefix=f"project-{project_id[:8]}-", suffix=".zip", dir=config.EXPORT_DIR, delete=False
+    )
+    tmp_path = Path(tmp.name)
+    tmp.close()
     packed_bytes = 0
     skipped_media: list[str] = []
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(
-            "project.json",
-            json.dumps(
-                {
-                    "project": project,
-                    "folders": folders,
-                    "storyboard": board,
-                    "timelines": [{**t, "tracks": db.loads(t.get("tracks"), [])} for t in timelines],
-                    "canvases": [
-                        {
-                            **c,
-                            "nodes": db.loads(c.get("nodes"), []),
-                            "edges": db.loads(c.get("edges"), []),
-                        }
-                        for c in canvases
-                    ],
-                    "asset_count": len(assets),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-        )
-        zf.writestr("script.fountain", fountain_text)
-
-        if include_media:
-            for idx, asset in enumerate(assets, start=1):
-                path = storage.resolve_media(asset.get("path") or "")
-                if not path or not path.is_file():
-                    continue
-                size = path.stat().st_size
-                if packed_bytes + size > config.MAX_ZIP_BYTES:
-                    skipped_media.append(f"{asset['id']}{path.suffix} ({size} bytes)")
-                    continue
-                packed_bytes += size
-                zf.writestr(f"media/{idx:03d}-{asset['kind']}-{asset['id'][:8]}{path.suffix}", path.read_bytes())
-        if skipped_media:
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(
-                "media/skipped.txt",
-                "以下文件因超出单包 100MB 上限未打包进离线 ZIP：\n" + "\n".join(skipped_media),
+                "project.json",
+                json.dumps(
+                    {
+                        "project": project,
+                        "folders": folders,
+                        "storyboard": board,
+                        "timelines": [{**t, "tracks": db.loads(t.get("tracks"), [])} for t in timelines],
+                        "canvases": [
+                            {
+                                **c,
+                                "nodes": db.loads(c.get("nodes"), []),
+                                "edges": db.loads(c.get("edges"), []),
+                            }
+                            for c in canvases
+                        ],
+                        "asset_count": len(assets),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
             )
+            zf.writestr("script.fountain", fountain_text)
+
+            if include_media:
+                for idx, asset in enumerate(assets, start=1):
+                    path = storage.resolve_media(asset.get("path") or "")
+                    if not path or not path.is_file():
+                        continue
+                    try:
+                        size = path.stat().st_size
+                    except OSError:
+                        continue
+                    if packed_bytes + size > config.MAX_ZIP_BYTES:
+                        skipped_media.append(f"{asset['id']}{path.suffix} ({size} bytes)")
+                        continue
+                    packed_bytes += size
+                    zf.write(path, f"media/{idx:03d}-{asset['kind']}-{asset['id'][:8]}{path.suffix}")
+            if skipped_media:
+                zf.writestr(
+                    "media/skipped.txt",
+                    "以下文件因超出单包 100MB 上限未打包进离线 ZIP：\n" + "\n".join(skipped_media),
+                )
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
     ascii_name = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "-" for ch in project["name"]).strip("-")[:40] or "project"
     utf8_name = quote(f"{project['name']}-bundle.zip")
-    return Response(
-        content=buf.getvalue(),
+    return FileResponse(
+        tmp_path,
         media_type="application/zip",
         headers={
             "Content-Disposition": f"attachment; filename=\"{ascii_name}-bundle.zip\"; filename*=UTF-8''{utf8_name}",
             "Cache-Control": "no-store",
         },
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
     )

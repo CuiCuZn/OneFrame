@@ -13,6 +13,18 @@ export interface MatrixBase {
   style: string;
 }
 
+function safeRandomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function MatrixModal({
   open,
   onClose,
@@ -37,6 +49,10 @@ export default function MatrixModal({
     if (!open) return;
     setJobs([]);
     setSubmitErrors([]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     setSelected((current) => {
       const valid = current.filter((id) => candidates.some((model) => model.id === id));
       if (valid.length) return valid.slice(0, 4);
@@ -45,6 +61,7 @@ export default function MatrixModal({
   }, [open, candidates]);
 
   useEffect(() => {
+    if (!open) return;
     const active = jobs.filter((job) => ["queued", "submitting", "running"].includes(job.status));
     if (!active.length) return;
     let alive = true;
@@ -64,7 +81,7 @@ export default function MatrixModal({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [jobs]);
+  }, [open, jobs]);
 
   const toggle = (id: string) => {
     setSelected((current) =>
@@ -82,7 +99,7 @@ export default function MatrixModal({
     setBusy(true);
     setSubmitErrors([]);
     try {
-      const matrixId = crypto.randomUUID();
+      const matrixId = safeRandomId();
       const created: Job[] = [];
       const failed: { modelId: string; modelName: string; message: string }[] = [];
       for (const modelId of selected) {

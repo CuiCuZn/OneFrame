@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../lib/api";
-import { formatRelative, useCopy } from "../../lib/hooks";
+import { formatRelative, useCopy, useEsc } from "../../lib/hooks";
 import type { Asset, JobAsset } from "../../lib/types";
 import LineagePanel from "../LineagePanel";
 import VersionStrip from "../VersionStrip";
@@ -67,6 +67,7 @@ export default function StudioLightbox({
   const posterUrl = (asset as Asset).poster_url || asset.poster_url || asset.thumb_url;
   const params = ((asset as Asset).params ?? {}) as Record<string, unknown>;
   const isFavorite = Boolean(asset.favorite);
+  useEsc(onClose, true);
   const isAdopted = Boolean(asset.adopted);
   const isLocked = Boolean(asset.locked);
 
@@ -96,6 +97,10 @@ export default function StudioLightbox({
               if (Object.keys(patchBody).length > 0) onVideoMetadata(asset, patchBody);
             }}
           />
+        ) : asset.kind === "audio" ? (
+          <div style={{ padding: 28, textAlign: "center" }}>
+            <audio src={asset.url} controls autoPlay style={{ width: "min(460px, 80vw)" }} />
+          </div>
         ) : (
           <img src={asset.url} alt="" />
         )}

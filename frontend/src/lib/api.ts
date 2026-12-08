@@ -49,11 +49,41 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setOnUnauthorized(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+function normalizeErrorDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object" && "msg" in item) {
+          return String((item as { msg?: unknown }).msg || "").replace(/^Value error,\s*/i, "");
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (parts.length) return parts.join("；");
+  }
+  if (detail && typeof detail === "object" && "message" in detail) {
+    const msg = String((detail as { message?: unknown }).message || "").trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, init);
   } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
     throw new ApiError("无法连接本地服务，请确认后端已启动", 0, "network");
   }
   if (!response.ok) {
@@ -61,17 +91,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let code = "http_error";
     try {
       const payload = await response.json();
-      message = payload.detail || message;
-      code = payload.code || code;
+      message = normalizeErrorDetail(payload?.detail, message);
+      code = payload?.code || code;
     } catch {
       /* ignore */
+    }
+    if (response.status === 401 && !path.startsWith("/api/auth/login")) {
+      unauthorizedHandler?.();
     }
     throw new ApiError(message, response.status, code);
   }
   if (response.status === 204) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError("服务端返回了非预期的响应格式", response.status, "invalid_json");
+  }
 }
 
 const json = (body: unknown): RequestInit => ({
@@ -567,7 +604,7 @@ export const api = {
     upload: async (files: File[], kind = "custom") => {
       const form = new FormData();
       files.forEach((file) => form.append("files", file));
-      return request<{ items: LibraryItem[] }>(`/api/library/upload?kind=${kind}`, {
+      return request<{ items: LibraryItem[] }>(`/api/library/upload?kind=${encodeURIComponent(kind)}`, {
         method: "POST",
         body: form,
       });
@@ -576,12 +613,18 @@ export const api = {
 
   stats: () => request<Stats>("/api/stats"),
   prompts: {
-    list: (params: { category?: string; q?: string; favorite?: boolean } = {}) => {
+    list: (
+      params: { category?: string; q?: string; favorite?: boolean } = {},
+      signal?: AbortSignal,
+    ) => {
       const query = new URLSearchParams();
       if (params.category) query.set("category", params.category);
       if (params.q) query.set("q", params.q);
       if (params.favorite !== undefined) query.set("favorite", String(params.favorite));
-      return request<{ items: PromptItem[]; total: number }>(`/api/prompts?${query.toString()}`);
+      return request<{ items: PromptItem[]; total: number }>(
+        `/api/prompts?${query.toString()}`,
+        signal ? { signal } : undefined,
+      );
     },
     create: (body: {
       title: string;

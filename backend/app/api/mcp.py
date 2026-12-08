@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from typing import Any
@@ -222,16 +223,27 @@ def mcp_info():
     }
 
 
+def _run_tool_in_tx(tool_name: str, tool_args: dict[str, Any]) -> Any:
+    with db.connect() as conn:
+        return _execute_tool(conn, tool_name, tool_args)
+
+
 @router.post("")
-async def mcp_rpc(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
+async def mcp_rpc(request: Request):
     try:
         body = await request.json()
     except ValueError:
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON"}}
+    if not isinstance(body, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
 
     req_id = body.get("id")
     method = str(body.get("method") or "")
-    params = body.get("params") or {}
+    params = body.get("params")
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params"}}
 
     if method == "initialize":
         return {
@@ -251,9 +263,13 @@ async def mcp_rpc(request: Request, conn: sqlite3.Connection = Depends(get_conn)
 
     if method == "tools/call":
         tool_name = str(params.get("name") or "")
-        tool_args = params.get("arguments") or {}
+        tool_args = params.get("arguments")
+        if tool_args is None:
+            tool_args = {}
+        elif not isinstance(tool_args, dict):
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid tool arguments"}}
         try:
-            result = _execute_tool(conn, tool_name, tool_args)
+            result = await asyncio.to_thread(_run_tool_in_tx, tool_name, tool_args)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -265,7 +281,7 @@ async def mcp_rpc(request: Request, conn: sqlite3.Connection = Depends(get_conn)
             }
         except KeyError as exc:
             return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}}
-        except (AppError, ValueError) as exc:
+        except (AppError, ValueError, TypeError) as exc:
             msg = exc.message if isinstance(exc, AppError) else str(exc)
             return {
                 "jsonrpc": "2.0",

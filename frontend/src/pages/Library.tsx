@@ -124,6 +124,8 @@ export default function Library({ onUse }: { onUse: () => void }) {
     [kind, search, favorite, depthOnly, selectedList, toast],
   );
 
+  const [facetsFailed, setFacetsFailed] = useState(false);
+
   const loadFacets = useCallback(async () => {
     const request = ++facetReq.current;
     try {
@@ -133,9 +135,12 @@ export default function Library({ onUse }: { onUse: () => void }) {
         favorite: favorite || undefined,
         facets: selectedList,
       });
-      if (request === facetReq.current) setFacets(data);
+      if (request === facetReq.current) {
+        setFacets(data);
+        setFacetsFailed(false);
+      }
     } catch {
-      /* ignore, the grid still works */
+      if (request === facetReq.current) setFacetsFailed(true);
     }
   }, [kind, search, favorite, selectedList]);
 
@@ -178,21 +183,29 @@ export default function Library({ onUse }: { onUse: () => void }) {
 
   const toggleFavorite = async (item: LibraryItem) => {
     const next = !item.favorite;
-    await api.library.patch(item.id, { favorite: next });
-    setItems((current) =>
-      current.map((row) => (row.id === item.id ? { ...row, favorite: next ? 1 : 0 } : row)),
-    );
-    if (detail?.id === item.id) setDetail({ ...detail, favorite: next ? 1 : 0 });
-    void loadFacets();
+    try {
+      await api.library.patch(item.id, { favorite: next });
+      setItems((current) =>
+        current.map((row) => (row.id === item.id ? { ...row, favorite: next ? 1 : 0 } : row)),
+      );
+      if (detail?.id === item.id) setDetail({ ...detail, favorite: next ? 1 : 0 });
+      void loadFacets();
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "操作失败", "error");
+    }
   };
 
   const removeItem = async (item: LibraryItem) => {
     if (!window.confirm("从参考库移除这条素材？（不会删除磁盘上的原文件）")) return;
-    await api.library.remove(item.id);
-    setItems((current) => current.filter((row) => row.id !== item.id));
-    setDetail(null);
-    toast("已移除");
-    void loadFacets();
+    try {
+      await api.library.remove(item.id);
+      setItems((current) => current.filter((row) => row.id !== item.id));
+      setDetail(null);
+      toast("已移除");
+      void loadFacets();
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "移除失败", "error");
+    }
   };
 
   const upload = async (files: FileList | null) => {
@@ -656,6 +669,14 @@ export default function Library({ onUse }: { onUse: () => void }) {
             </label>
           </div>
         </div>
+      ) : facetsFailed ? (
+        <div className="empty-state">
+          <h3>参考库分类加载失败</h3>
+          <p className="muted">请检查本地服务状态后重试。</p>
+          <Button variant="primary" onClick={() => void Promise.all([load(0), loadFacets()])}>
+            重试加载
+          </Button>
+        </div>
       ) : (
         <div className="loading-row">
           <Loader2 size={16} className="spin" /> 正在读取…
@@ -853,6 +874,10 @@ function ImportModal({
     skipped_missing?: number;
     depth_added?: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (open) setReport(null);
+  }, [open]);
 
   const run = async () => {
     if (!path.trim()) return toast("请填写本地路径", "error");

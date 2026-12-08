@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Eraser, Loader2, Paintbrush, RotateCcw, Undo2 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
+import { useJobPoller } from "../lib/hooks";
 import { useStore } from "../lib/store";
 import type { Asset, Job, JobAsset } from "../lib/types";
 import { Badge, Button, Modal } from "./ui";
 
-type Stroke = { points: { x: number; y: number }[]; radius: number; erase: boolean };
+type Point = { x: number; y: number };
+type Stroke = { points: Point[]; radius: number; erase: boolean };
 
 interface Props {
   open: boolean;
@@ -92,24 +94,9 @@ export default function InpaintModal({ open, asset, onClose }: Props) {
     return () => {
       alive = false;
     };
-  }, [open, asset, toast]);
+  }, [open, asset?.id, asset?.url, toast]);
 
-  useEffect(() => {
-    if (!job || !["queued", "submitting", "running"].includes(job.status)) return;
-    let alive = true;
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await api.jobs.get(job.id);
-        if (alive) setJob(next);
-      } catch {
-        /* keep polling */
-      }
-    }, 1200);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [job]);
+  useJobPoller(job, open, api.jobs.get, setJob, 1200);
 
   const render = () => {
     const canvas = overlayRef.current;
@@ -149,25 +136,55 @@ export default function InpaintModal({ open, asset, onClose }: Props) {
     };
   };
 
+  const drawSegment = (stroke: Stroke, from: Point, to: Point | null) => {
+    const canvas = overlayRef.current;
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context) return;
+    context.save();
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    context.globalCompositeOperation = stroke.erase ? "destination-out" : "source-over";
+    context.strokeStyle = stroke.erase ? "rgba(0,0,0,1)" : "rgba(255,70,70,0.45)";
+    context.fillStyle = stroke.erase ? "rgba(0,0,0,1)" : "rgba(255,70,70,0.45)";
+    context.lineWidth = stroke.radius * 2;
+    if (!to) {
+      context.beginPath();
+      context.arc(from.x, from.y, stroke.radius, 0, Math.PI * 2);
+      context.fill();
+    } else {
+      context.beginPath();
+      context.moveTo(from.x, from.y);
+      context.lineTo(to.x, to.y);
+      context.stroke();
+    }
+    context.restore();
+  };
+
   const start = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (!ready) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    const stroke: Stroke = { points: [pointAt(event)], radius: brush, erase };
+    const pt = pointAt(event);
+    const stroke: Stroke = { points: [pt], radius: brush, erase };
     currentRef.current = stroke;
     strokesRef.current = [...strokesRef.current, stroke];
-    render();
+    drawSegment(stroke, pt, null);
   };
 
   const move = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (!currentRef.current) return;
-    currentRef.current.points.push(pointAt(event));
-    render();
+    const stroke = currentRef.current;
+    const prev = stroke.points[stroke.points.length - 1];
+    const next = pointAt(event);
+    stroke.points.push(next);
+    drawSegment(stroke, prev, next);
   };
 
   const end = () => {
     if (!currentRef.current) return;
     currentRef.current = null;
     setStrokeCount(strokesRef.current.length);
+    // Clean single-pass composite on stroke end so semi-transparent red doesn't darken at segment joints.
+    render();
   };
 
   const undo = () => {

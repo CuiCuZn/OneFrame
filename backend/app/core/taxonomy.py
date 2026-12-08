@@ -251,7 +251,7 @@ def classify_portrait(entry: Mapping[str, Any]) -> Classification:
 def classify_folder(relative: str, title: str = "") -> Classification:
     """Generic folder import: top folder is the group, last folder the sub-group."""
 
-    parts = [part for part in _SPLIT.split(relative.replace("\\", "/")) if part]
+    parts = [part.strip() for part in relative.replace("\\", "/").split("/") if part.strip()]
     directories = parts[:-1] if len(parts) > 1 else []
     top = directories[0] if directories else "根目录"
     leaf = directories[-1] if directories else "根目录"

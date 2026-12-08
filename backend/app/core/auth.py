@@ -78,13 +78,19 @@ def serialize_user(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _hash_token(token: str) -> str:
+    return "sha256$" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
 def create_session(conn: sqlite3.Connection, user_id: str) -> tuple[str, str]:
     token = secrets.token_urlsafe(32)
+    stored = _hash_token(token)
     now = datetime.now(UTC)
     expires_at = (now + timedelta(days=SESSION_TTL_DAYS)).isoformat(timespec="seconds")
+    conn.execute("DELETE FROM user_sessions WHERE expires_at <= ?", (db.now(),))
     conn.execute(
         "INSERT INTO user_sessions(token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, expires_at, now.isoformat(timespec="seconds")),
+        (stored, user_id, expires_at, now.isoformat(timespec="seconds")),
     )
     return token, expires_at
 
@@ -92,7 +98,10 @@ def create_session(conn: sqlite3.Connection, user_id: str) -> tuple[str, str]:
 def revoke_session(conn: sqlite3.Connection, token: str | None) -> None:
     if not token:
         return
-    conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+    conn.execute(
+        "DELETE FROM user_sessions WHERE token = ? OR token = ?",
+        (_hash_token(token), token),
+    )
 
 
 def extract_token(request: Request) -> str | None:
@@ -108,22 +117,23 @@ def extract_token(request: Request) -> str | None:
 def resolve_user(conn: sqlite3.Connection, token: str | None) -> dict[str, Any] | None:
     if not token:
         return None
+    hashed = _hash_token(token)
     row = db.one(
         conn,
         """
-        SELECT u.*, s.expires_at AS session_expires
+        SELECT u.*, s.token AS session_token, s.expires_at AS session_expires
         FROM user_sessions s
         JOIN users u ON u.id = s.user_id
-        WHERE s.token = ?
+        WHERE s.token = ? OR s.token = ?
         """,
-        (token,),
+        (hashed, token),
     )
     if not row:
         return None
     if not row.get("enabled"):
         return None
     if row["session_expires"] <= db.now():
-        conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+        conn.execute("DELETE FROM user_sessions WHERE token = ?", (row["session_token"],))
         return None
     return serialize_user(row)
 
@@ -131,8 +141,15 @@ def resolve_user(conn: sqlite3.Connection, token: str | None) -> dict[str, Any] 
 def _is_admin_only_request(method: str, path: str) -> bool:
     if path.startswith("/api/auth/users") or path == "/api/auth/mode":
         return True
+    if path == "/api/system":
+        return True
     if method != "GET":
-        if path.startswith("/api/channels") or path.startswith("/api/models") or path == "/api/settings":
+        if (
+            path.startswith("/api/channels")
+            or path.startswith("/api/models")
+            or path == "/api/settings"
+            or path in ("/api/library/import", "/api/library/reclassify")
+        ):
             return True
     return False
 
@@ -156,11 +173,16 @@ def check_access(
     if not user:
         return None, 401, "auth_required", "当前服务已开启访问保护，请先登录"
 
-    role = user["role"]
-    if role == "viewer" and method != "GET":
-        return user, 403, "forbidden", "只读成员无权执行修改或生成操作"
+    role = user.get("role")
+    if role == "admin":
+        return user, None, None, None
+    if role == "editor":
+        if _is_admin_only_request(method, path):
+            return user, 403, "forbidden", "仅管理员可修改渠道、模型、系统设置或成员权限"
+        return user, None, None, None
+    if role == "viewer":
+        if method not in ("GET", "HEAD") or _is_admin_only_request(method, path):
+            return user, 403, "forbidden", "只读成员无权执行此操作"
+        return user, None, None, None
 
-    if role == "editor" and _is_admin_only_request(method, path):
-        return user, 403, "forbidden", "仅管理员可修改渠道、模型、系统设置或成员权限"
-
-    return user, None, None, None
+    return user, 403, "forbidden", "无权访问"

@@ -37,6 +37,25 @@ def stats(conn: sqlite3.Connection = Depends(get_conn)):
         "SELECT COALESCE(SUM(price),0) FROM jobs WHERE status='succeeded' AND created_at >= ?",
         (since,),
     ) or 0
+    by_currency_rows = db.rows(
+        conn,
+        """
+        SELECT COALESCE(NULLIF(currency, ''), 'CNY') AS currency,
+               COALESCE(SUM(price), 0) AS total,
+               COALESCE(SUM(CASE WHEN created_at >= ? THEN price ELSE 0 END), 0) AS last_30d
+        FROM jobs
+        WHERE status = 'succeeded'
+        GROUP BY COALESCE(NULLIF(currency, ''), 'CNY')
+        """,
+        (since,),
+    )
+    by_currency = {
+        row["currency"]: {
+            "total": round(float(row["total"]), 4),
+            "last_30d": round(float(row["last_30d"]), 4),
+        }
+        for row in by_currency_rows
+    }
     daily_rows = db.rows(
         conn,
         """
@@ -86,7 +105,11 @@ def stats(conn: sqlite3.Connection = Depends(get_conn)):
             "failed": failed,
             "success_rate": round(succeeded / max(succeeded + failed, 1) * 100, 1),
         },
-        "spend": {"total": round(float(spend), 4), "last_30d": round(float(spend_30d), 4)},
+        "spend": {
+            "total": round(float(spend), 4),
+            "last_30d": round(float(spend_30d), 4),
+            "by_currency": by_currency,
+        },
         "series": series,
         "top_models": top_models,
         "channels": channels,
@@ -95,7 +118,7 @@ def stats(conn: sqlite3.Connection = Depends(get_conn)):
 
 
 @router.get("/system")
-def system(conn: sqlite3.Connection = Depends(get_conn)):
+def system():
     usage = shutil.disk_usage(config.DATA_DIR)
     storage_usage = storage.disk_usage()
     return {

@@ -118,14 +118,12 @@ export default function Director({
       void (async () => {
         const entries = Object.entries(pendingJobs);
         if (!entries.length) return;
-        let finishedAny = false;
-        const nextPending = { ...pendingJobs };
+        const finishedIds: string[] = [];
         for (const [shotId, jobId] of entries) {
           try {
             const job = await api.jobs.get(jobId);
             if (["succeeded", "failed", "canceled", "uncertain"].includes(job.status)) {
-              delete nextPending[shotId];
-              finishedAny = true;
+              finishedIds.push(shotId);
               if (job.status === "succeeded") {
                 toast("镜头生成完成并已自动绑定到分镜", "success");
               } else if (job.status === "failed") {
@@ -133,11 +131,15 @@ export default function Director({
               }
             }
           } catch {
-            delete nextPending[shotId];
+            finishedIds.push(shotId);
           }
         }
-        if (finishedAny) {
-          setPendingJobs(nextPending);
+        if (finishedIds.length) {
+          setPendingJobs((current) => {
+            const next = { ...current };
+            for (const sid of finishedIds) delete next[sid];
+            return next;
+          });
           await loadBoard(true);
           void refreshActiveJobs();
         }
@@ -604,7 +606,10 @@ function ShotCard({
   }, [shot.id, shot.title, shot.prompt, shot.dialogue, shot.duration_ms]);
 
   const commitText = () => {
-    const ms = Math.max(500, Math.min(120000, Math.round(Number(durationSec || 4) * 1000)));
+    const parsed = Number(durationSec.trim());
+    const sec = Number.isFinite(parsed) && parsed > 0 ? parsed : shot.duration_ms / 1000;
+    const ms = Math.max(500, Math.min(120000, Math.round(sec * 1000)));
+    setDurationSec((ms / 1000).toFixed(1));
     if (
       title !== shot.title ||
       prompt !== shot.prompt ||
@@ -620,7 +625,14 @@ function ShotCard({
       <div className="shot-preview" onClick={onOpenPicker} title="点击挑片或绑定候选版本">
         {shot.hero_asset ? (
           shot.hero_asset.kind === "video" ? (
-            <video src={shot.hero_asset.url} poster={shot.hero_asset.thumb_url} controls muted playsInline />
+            <video
+              src={shot.hero_asset.url}
+              poster={shot.hero_asset.thumb_url}
+              controls
+              muted
+              playsInline
+              onClick={(event) => event.stopPropagation()}
+            />
           ) : (
             <img src={shot.hero_asset.thumb_url || shot.hero_asset.url} alt="" loading="lazy" />
           )

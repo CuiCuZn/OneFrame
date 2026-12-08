@@ -2,22 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
-import ipaddress
-import socket
 import sqlite3
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from starlette.background import BackgroundTask
 
 from .. import config, db
-from ..core import library, lineage, storage
-from ..errors import Conflict, NotFound
+from ..core import auth as auth_core, library, lineage, net, storage
+from ..errors import AppError, Conflict, NotFound
 from . import projects as projects_api
 from .deps import get_conn
 from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, CoverIn, ExtractAudioIn, FrameIn, LockAssetIn, SplitIn, TrimIn, UpscaleIn
@@ -166,8 +167,8 @@ def _asset_refs(conn: sqlite3.Connection, row: dict) -> list[dict]:
                     if variant == "depth" and target.get("depth_path")
                     else target.get("image_path")
                 )
-                path = Path(path_value) if path_value else None
-                allowed = bool(path and path.is_file() and library.is_allowed(path))
+                path = library.resolve_item_path(path_value, conn=conn)
+                allowed = bool(path)
                 query = "?variant=depth" if variant == "depth" else ""
                 thumb = f"/api/library/{ref_id}/file{query}{'&' if query else '?'}size=thumb"
                 item.update(
@@ -175,7 +176,7 @@ def _asset_refs(conn: sqlite3.Connection, row: dict) -> list[dict]:
                         "url": f"/api/library/{ref_id}/file{query}",
                         "thumb_url": thumb,
                         "missing": not allowed,
-                        "_path": path if allowed else None,
+                        "_path": path,
                     }
                 )
         items.append(item)
@@ -253,7 +254,7 @@ def lock_asset(
     request: Request,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _asset_or_404(conn, asset_id)
+    row = _asset_or_404(conn, asset_id)
     user = getattr(request.state, "user", None)
     actor = (user.get("display_name") or user.get("username") or "") if isinstance(user, dict) else ""
     if data.locked:
@@ -262,6 +263,9 @@ def lock_asset(
             (db.now(), actor, asset_id),
         )
     else:
+        if row.get("locked") and auth_core.is_auth_enabled(conn):
+            if not isinstance(user, dict) or user.get("role") != "admin":
+                raise AppError("仅管理员可解锁已锁定的不可变定稿", status_code=403, code="forbidden")
         conn.execute(
             "UPDATE assets SET locked = 0, locked_at = NULL, locked_by = '' WHERE id = ?",
             (asset_id,),
@@ -277,139 +281,107 @@ def references_zip(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         raise NotFound("这条作品没有参考图")
     if len(items) > 20:
         raise Conflict("参考图超过 20 张，无法打包")
-    buffer = io.BytesIO()
+    config.ensure_dirs()
+    tmp = tempfile.NamedTemporaryFile(
+        prefix=f"refs-{asset_id[:8]}-", suffix=".zip", dir=config.EXPORT_DIR, delete=False
+    )
+    tmp_path = Path(tmp.name)
+    tmp.close()
     missing: list[str] = []
     total = 0
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
-        for index, item in enumerate(items, start=1):
-            path: Path | None = item.get("_path")
-            if not path or not path.is_file():
-                missing.append(f"{index}. {item.get('role')} / {item.get('name') or item.get('id')}")
-                continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                size = 0
-            total += size
-            if total > config.MAX_ZIP_BYTES:
-                raise Conflict("参考图总大小超过 100MB，无法打包")
-            suffix = path.suffix or ".png"
-            label = item.get("name") or item.get("role") or "reference"
-            safe = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in label)[:48] or "reference"
-            bundle.writestr(f"{index:02d}-{item.get('role') or 'reference'}-{safe}{suffix}", path.read_bytes())
-        if missing:
-            bundle.writestr("missing.txt", "以下参考图已丢失或不在允许目录内：\n" + "\n".join(missing))
-    return Response(
-        content=buffer.getvalue(),
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for index, item in enumerate(items, start=1):
+                path: Path | None = item.get("_path")
+                if not path or not path.is_file():
+                    missing.append(f"{index}. {item.get('role')} / {item.get('name') or item.get('id')}")
+                    continue
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    size = 0
+                total += size
+                if total > config.MAX_ZIP_BYTES:
+                    raise Conflict("参考图总大小超过 100MB，无法打包")
+                suffix = "".join(ch for ch in (path.suffix or ".png") if ch.isalnum() or ch == ".")[:10] or ".png"
+                raw_role = str(item.get("role") or "reference")
+                safe_role = "".join(ch if ch.isalnum() or ch in "_-" else "-" for ch in raw_role)[:24] or "reference"
+                label = str(item.get("name") or safe_role or "reference")
+                safe = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in label)[:48] or "reference"
+                bundle.write(path, f"{index:02d}-{safe_role}-{safe}{suffix}")
+            if missing:
+                bundle.writestr("missing.txt", "以下参考图已丢失或不在允许目录内：\n" + "\n".join(missing))
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        tmp_path,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="oneframe-references-{asset_id[:8]}.zip"',
-            "Cache-Control": "no-store",
-        },
+        filename=f"oneframe-references-{asset_id[:8]}.zip",
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
     )
 
 
 def _validate_public_url(raw: str) -> str:
-    value = (raw or "").strip()
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https"):
-        raise Conflict("只支持 http 或 https 图片地址")
-    if not parts.hostname or parts.username or parts.password:
-        raise Conflict("图片地址不合法")
-    try:
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-    except ValueError as exc:
-        raise Conflict("图片地址端口不合法") from exc
-    try:
-        infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise Conflict("图片地址无法解析") from exc
-    for info in infos:
-        address = str(info[4][0]).split("%", 1)[0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            raise Conflict("图片地址解析结果不合法")
-        if (
-            ip.is_private
-            or ip.is_loopback
-            or ip.is_link_local
-            or ip.is_multicast
-            or ip.is_reserved
-            or ip.is_unspecified
-        ):
-            raise Conflict("不允许访问内网或本机地址")
-    return value
+    return net.validate_url(raw, allow_private=False, error_cls=Conflict, label="图片地址")
 
 
 async def _download_remote_image(raw: str) -> tuple[bytes, str, str]:
-    current = _validate_public_url(raw)
     async with httpx.AsyncClient(
         follow_redirects=False, timeout=20.0, trust_env=False
     ) as client:
-        for _ in range(4):
-            async with client.stream("GET", current, headers={"Accept": "image/*"}) as response:
-                if response.status_code in (301, 302, 303, 307, 308):
-                    location = response.headers.get("location")
-                    if not location:
-                        raise Conflict("图片地址重定向缺少目标")
-                    current = _validate_public_url(urljoin(current, location))
-                    continue
-                if response.status_code >= 400:
-                    raise Conflict(f"图片下载失败（HTTP {response.status_code}）")
-                content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-                length = response.headers.get("content-length")
-                if length and length.isdigit() and int(length) > config.MAX_URL_BYTES:
-                    raise Conflict("图片超过 25MB 限制")
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_bytes():
-                    size += len(chunk)
-                    if size > config.MAX_URL_BYTES:
-                        raise Conflict("图片超过 25MB 限制")
-                    chunks.append(chunk)
-                data = b"".join(chunks)
-                if not data:
-                    raise Conflict("图片内容为空")
-                detected = storage.sniff_mime(data)
-                if not content_type.startswith("image/") and not detected.startswith("image/"):
-                    raise Conflict("该地址不是图片")
-                filename = Path(urlsplit(current).path).name or "remote"
-                return data, detected if detected.startswith("image/") else content_type, filename
-        raise Conflict("图片地址重定向次数过多")
+        data, _content_type, final_url = await net.stream_download(
+            client,
+            raw,
+            max_bytes=config.MAX_URL_BYTES,
+            timeout=20.0,
+            headers={"Accept": "image/*"},
+            allow_private=False,
+            max_redirects=4,
+            error_cls=Conflict,
+            label="图片",
+        )
+    detected = storage.sniff_mime(data)
+    if not detected.startswith("image/"):
+        raise Conflict("该地址返回的不是受支持的图片格式")
+    filename = Path(urlsplit(final_url).path).name or "remote"
+    return data, detected, filename
 
 
 @router.post("/import-url")
-async def import_url(
-    payload: dict,
-    conn: sqlite3.Connection = Depends(get_conn),
-):
+async def import_url(payload: dict):
     url = str(payload.get("url") or "")
     data, mime, filename = await _download_remote_image(url)
-    record = storage.save_upload(filename, data, mime)
+    record = await asyncio.to_thread(storage.save_upload, filename, data, mime)
     asset_id = db.new_id()
-    conn.execute(
-        """
-        INSERT INTO assets
-          (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
-           origin, meta, root_id, version, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '远程素材', 'url', ?, ?, 1, ?)
-        """,
-        (
-            asset_id,
-            record.get("kind", "image"),
-            record["path"],
-            record.get("thumb_path"),
-            record.get("width"),
-            record.get("height"),
-            record.get("duration_ms"),
-            record.get("bytes"),
-            db.dumps({"source_url": url, "filename": filename}),
-            asset_id,
-            datetime.now(UTC).isoformat(timespec="seconds"),
-        ),
-    )
-    return serialize(_asset_or_404(conn, asset_id))
+    try:
+        with db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO assets
+                  (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
+                   origin, meta, root_id, version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '远程素材', 'url', ?, ?, 1, ?)
+                """,
+                (
+                    asset_id,
+                    record.get("kind", "image"),
+                    record["path"],
+                    record.get("thumb_path"),
+                    record.get("width"),
+                    record.get("height"),
+                    record.get("duration_ms"),
+                    record.get("bytes"),
+                    db.dumps({"source_url": url, "filename": filename}),
+                    asset_id,
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                ),
+            )
+            return serialize(_asset_or_404(conn, asset_id))
+    except Exception:
+        storage.delete_files(record.get("path"), record.get("thumb_path"))
+        raise
 
 
 def _next_version(conn: sqlite3.Connection, source: dict, root: str) -> int:
@@ -799,6 +771,16 @@ def assign_assets(data: AssignAssetsIn, conn: sqlite3.Connection = Depends(get_c
     project_id, folder_id = projects_api.validate_target(conn, data.project_id, data.folder_id)
     unique_ids = list(dict.fromkeys(data.asset_ids))
     marks = ",".join("?" for _ in unique_ids)
+    locked_count = int(
+        db.scalar(
+            conn,
+            f"SELECT COUNT(*) FROM assets WHERE locked = 1 AND id IN ({marks})",
+            unique_ids,
+        )
+        or 0
+    )
+    if locked_count > 0:
+        raise Conflict("所选作品中包含已锁定的不可变定稿，请先解锁后再移动归属")
     updated = conn.execute(
         f"UPDATE assets SET project_id = ?, folder_id = ? WHERE id IN ({marks})",
         [project_id, folder_id, *unique_ids],
@@ -842,6 +824,8 @@ def patch_asset(
             raise Conflict("该版本已锁定为不可变定稿，请先解锁后再取消采纳")
         if data.tags is not None and data.tags != row.get("tags"):
             raise Conflict("该版本已锁定为不可变定稿，请先解锁后再修改标签")
+        if "project_id" in data.model_fields_set or "folder_id" in data.model_fields_set:
+            raise Conflict("该版本已锁定为不可变定稿，请先解锁后再修改项目或文件夹归属")
     if data.favorite is not None:
         conn.execute("UPDATE assets SET favorite = ? WHERE id = ?", (int(data.favorite), asset_id))
     if data.adopted is not None:
@@ -876,7 +860,6 @@ def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = _asset_or_404(conn, asset_id)
     if row.get("locked"):
         raise Conflict("该版本已锁定为不可变定稿，请先解锁后再删除")
-    storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
     conn.execute("UPDATE projects SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,))
     conn.execute(
         "UPDATE project_folders SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,)
@@ -886,6 +869,8 @@ def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     conn.execute(
         "DELETE FROM library_items WHERE source = 'asset' AND external_id = ?", (asset_id,)
     )
+    conn.commit()
+    storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
     return {"ok": True}
 
 
@@ -894,6 +879,7 @@ def asset_file(
     asset_id: str,
     size: str = Query(default="full"),
     dl: int = Query(default=0),
+    v: str | None = Query(default=None),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = _asset_or_404(conn, asset_id)
@@ -910,12 +896,26 @@ def asset_file(
         raise HTTPException(status_code=404, detail="文件已丢失")
     media_type = MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
     filename = f"oneframe-{asset_id[:8]}{path.suffix}"
+    private_mode = auth_core.is_auth_enabled(conn)
     if dl:
-        return FileResponse(path, media_type=media_type, filename=filename)
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=filename,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
+    scope = "private" if private_mode else "public"
+    if size in ("thumb", "poster") and not v:
+        cache_control = f"{scope}, max-age=300"
+    else:
+        cache_control = f"{scope}, max-age=31536000, immutable"
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        headers={
+            "Cache-Control": cache_control,
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -940,39 +940,56 @@ def upload(
 ):
     pid, fid = projects_api.validate_target(conn, project_id, folder_id)
     created = []
-    for upload_file in files[:8]:
-        data = upload_file.file.read(config.MAX_UPLOAD_BYTES + 1)
-        if len(data) > config.MAX_UPLOAD_BYTES:
-            raise Conflict(f"{upload_file.filename} 超过 {config.MAX_UPLOAD_BYTES // 1024 // 1024}MB 限制")
-        if not data:
-            continue
-        record = storage.save_upload(upload_file.filename or "upload", data, upload_file.content_type)
-        asset_id = db.new_id()
-        stamp = datetime.now(UTC).isoformat(timespec="seconds")
-        conn.execute(
-            """
-            INSERT INTO assets
-              (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
-               origin, meta, root_id, version, project_id, folder_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?, 1, ?, ?, ?)
-            """,
-            (
-                asset_id,
-                record.get("kind", "image"),
-                record["path"],
-                record.get("thumb_path"),
-                record.get("width"),
-                record.get("height"),
-                record.get("duration_ms"),
-                record.get("bytes"),
-                db.dumps({"filename": upload_file.filename}),
-                asset_id,
-                pid,
-                fid,
-                stamp,
-            ),
-        )
-        created.append(serialize(_asset_or_404(conn, asset_id)))
-    if pid and created:
-        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), pid))
-    return {"items": created}
+    written_files: list[str] = []
+    try:
+        for upload_file in files[:8]:
+            data = upload_file.file.read(config.MAX_UPLOAD_BYTES + 1)
+            if len(data) > config.MAX_UPLOAD_BYTES:
+                raise Conflict(f"{upload_file.filename} 超过 {config.MAX_UPLOAD_BYTES // 1024 // 1024}MB 限制")
+            if not data:
+                continue
+            sniffed = storage.sniff_mime(data)
+            ext = Path(upload_file.filename or "").suffix.lower()
+            allowed_media = (
+                sniffed.startswith(("image/", "video/", "audio/"))
+                or ext in storage.AUDIO_MIMES
+                or ext in storage.VIDEO_MIMES
+            )
+            if not allowed_media:
+                raise Conflict(f"{upload_file.filename or '上传文件'} 不是受支持的图片、视频或音频格式")
+            record = storage.save_upload(upload_file.filename or "upload", data, sniffed if sniffed != "application/octet-stream" else upload_file.content_type)
+            for p in (record.get("path"), record.get("thumb_path")):
+                if p:
+                    written_files.append(p)
+            asset_id = db.new_id()
+            stamp = datetime.now(UTC).isoformat(timespec="seconds")
+            conn.execute(
+                """
+                INSERT INTO assets
+                  (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
+                   origin, meta, root_id, version, project_id, folder_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?, 1, ?, ?, ?)
+                """,
+                (
+                    asset_id,
+                    record.get("kind", "image"),
+                    record["path"],
+                    record.get("thumb_path"),
+                    record.get("width"),
+                    record.get("height"),
+                    record.get("duration_ms"),
+                    record.get("bytes"),
+                    db.dumps({"filename": upload_file.filename}),
+                    asset_id,
+                    pid,
+                    fid,
+                    stamp,
+                ),
+            )
+            created.append(serialize(_asset_or_404(conn, asset_id)))
+        if pid and created:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), pid))
+        return {"items": created}
+    except Exception:
+        storage.delete_files(*written_files)
+        raise

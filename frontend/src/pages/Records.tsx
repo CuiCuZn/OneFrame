@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   History,
   Loader2,
@@ -85,7 +85,7 @@ export default function Records() {
   }, [query]);
 
   const load = useCallback(
-    async (nextOffset = 0, silent = false) => {
+    async (nextOffset = 0, silent = false, limitOverride?: number) => {
       if (!silent) setLoading(true);
       try {
         const data = await api.jobs.list({
@@ -93,12 +93,12 @@ export default function Records() {
           modality,
           project_id: projectFilter || undefined,
           q: debouncedQuery,
-          limit: PAGE_SIZE,
+          limit: limitOverride ?? PAGE_SIZE,
           offset: nextOffset,
         });
         setItems((current) => (nextOffset === 0 ? data.items : [...current, ...data.items]));
         setTotal(data.total);
-        setOffset(nextOffset);
+        if (limitOverride === undefined) setOffset(nextOffset);
         setDetail((current) => {
           if (!current) return current;
           const row = data.items.find((job) => job.id === current.id);
@@ -120,7 +120,19 @@ export default function Records() {
     void load(0);
   }, [load]);
 
-  useInterval(() => void load(0, true), 5000);
+  const hasActive = useMemo(
+    () => items.some((job) => ["queued", "submitting", "running"].includes(job.status)),
+    [items],
+  );
+
+  useInterval(
+    () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const keepCount = Math.max(PAGE_SIZE, items.length);
+      void load(0, true, keepCount);
+    },
+    hasActive ? 5000 : null,
+  );
 
   const openDetail = async (job: Job) => {
     try {
@@ -160,8 +172,6 @@ export default function Records() {
       setDetailBusy(false);
     }
   };
-
-  const hasActive = items.some((job) => isActive(job.status));
 
   return (
     <>

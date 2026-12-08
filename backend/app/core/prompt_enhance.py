@@ -41,13 +41,15 @@ def enhance(payload: dict[str, Any]) -> dict[str, Any]:
         notes.append("补充了风格约束" if language == "zh" else "Added style constraints")
 
     if modality == "video":
-        lines.append(VIDEO_LINES[language])
-        notes.append("补充了镜头与运动约束" if language == "zh" else "Added camera and motion guidance")
+        if VIDEO_LINES[language] not in prompt:
+            lines.append(VIDEO_LINES[language])
+            notes.append("补充了镜头与运动约束" if language == "zh" else "Added camera and motion guidance")
     else:
-        lines.append(IMAGE_LINES[language])
-        notes.append("补充了构图与画质约束" if language == "zh" else "Added composition and quality guidance")
+        if IMAGE_LINES[language] not in prompt:
+            lines.append(IMAGE_LINES[language])
+            notes.append("补充了构图与画质约束" if language == "zh" else "Added composition and quality guidance")
 
-    if payload.get("has_refs"):
+    if payload.get("has_refs") and REFERENCE_LINES[language] not in prompt:
         lines.append(REFERENCE_LINES[language])
         notes.append("补充了参考一致性约束" if language == "zh" else "Added reference consistency guidance")
 

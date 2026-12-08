@@ -128,9 +128,10 @@ def compile_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     """
 
     language = "en" if payload.get("language") == "en" else "zh"
-    refs = [ref for ref in payload.get("refs", []) if ref.get("role")]
+    refs = [ref for ref in payload.get("refs", []) if isinstance(ref, dict) and ref.get("role")]
     ordered_roles = ["character", "costume", "pose", "style", "reference"]
-    refs = sorted(refs, key=lambda ref: ordered_roles.index(ref.get("role", "reference")))
+    role_rank = {role: idx for idx, role in enumerate(ordered_roles)}
+    refs = sorted(refs, key=lambda ref: role_rank.get(str(ref.get("role", "reference")), len(role_rank)))
     style = STYLE_BY_ID.get(payload.get("style", "none"), STYLE_BY_ID["none"])
     extra = str(payload.get("extra") or "").strip()
     subject = str(payload.get("subject") or "").strip()
@@ -138,45 +139,46 @@ def compile_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     if not refs and not extra and not subject:
         return {"prompt": "", "negative": DEFAULT_NEGATIVE, "refs": []}
 
+    def indices_for(role: str) -> list[int]:
+        return [index + 1 for index, ref in enumerate(refs) if ref.get("role") == role]
+
     lines: list[str] = []
     mapping: list[dict[str, Any]] = []
+    known_primary = {"character", "costume", "pose", "style"}
     if language == "zh":
         if refs:
             header = "、".join(f"图{i + 1} = {_label(ref['role'], 'zh')}" for i, ref in enumerate(refs))
             lines.append(f"参考图对应关系：{header}。")
 
-        def first(role: str) -> int:
-            for index, ref in enumerate(refs):
-                if ref["role"] == role:
-                    return index + 1
-            return 0
+        def fmt_zh(idxs: list[int]) -> str:
+            return "、".join(f"图{i}" for i in idxs)
 
-        character_index = first("character")
-        costume_index = first("costume")
-        pose_index = first("pose")
-        style_index = first("style")
+        character_idxs = indices_for("character")
+        costume_idxs = indices_for("costume")
+        pose_idxs = indices_for("pose")
+        style_idxs = indices_for("style")
 
-        if character_index:
+        if character_idxs:
             lines.append(
-                f"• 人物：以图{character_index}的人物为准，保持脸型、五官、发型、发色与整体气质一致。"
+                f"• 人物：以{fmt_zh(character_idxs)}的人物为准，保持脸型、五官、发型、发色与整体气质一致。"
             )
         if subject:
-            lines.append(f"• 人物设定：{subject}。" if not character_index else f"• 补充特征：{subject}。")
-        if costume_index:
+            lines.append(f"• 人物设定：{subject}。" if not character_idxs else f"• 补充特征：{subject}。")
+        if costume_idxs:
             lines.append(
-                f"• 服装：让同一个人物穿上图{costume_index}中的整套服装与配饰，保留款式、颜色、材质与穿戴方式；"
+                f"• 服装：让同一个人物穿上{fmt_zh(costume_idxs)}中的整套服装与配饰，保留款式、颜色、材质与穿戴方式；"
                 "不要复制其背景、陈列方式或模特外观。"
             )
-        if pose_index:
+        if pose_idxs:
             lines.append(
-                f"• 姿势：参考图{pose_index}的肢体姿态、重心、镜头角度与构图；只取姿势，不复制其外貌与服饰。"
+                f"• 姿势：参考{fmt_zh(pose_idxs)}的肢体姿态、重心、镜头角度与构图；只取姿势，不复制其外貌与服饰。"
             )
-        if style_index:
-            lines.append(f"• 风格：参考图{style_index}的画面风格、色彩与光影，不复制其中的人物与场景。")
-        leftover = [i + 1 for i, ref in enumerate(refs) if ref["role"] == "reference"]
+        if style_idxs:
+            lines.append(f"• 风格：参考{fmt_zh(style_idxs)}的画面风格、色彩与光影，不复制其中的人物与场景。")
+        leftover = [i + 1 for i, ref in enumerate(refs) if ref.get("role") not in known_primary]
         if leftover:
             lines.append(
-                "• 其他参考：" + "、".join(f"图{i}" for i in leftover) + " 仅作为补充信息，不要整图照搬。"
+                "• 其他参考：" + fmt_zh(leftover) + " 仅作为补充信息，不要整图照搬。"
             )
         if style["zh"]:
             lines.append(f"• 风格：{style['zh']}。")
@@ -191,39 +193,36 @@ def compile_recipe(payload: dict[str, Any]) -> dict[str, Any]:
             )
             lines.append(f"Reference mapping: {header}.")
 
-        def first_en(role: str) -> int:
-            for index, ref in enumerate(refs):
-                if ref["role"] == role:
-                    return index + 1
-            return 0
+        def fmt_en(idxs: list[int]) -> str:
+            return ", ".join(f"image {i}" for i in idxs)
 
-        character_index = first_en("character")
-        costume_index = first_en("costume")
-        pose_index = first_en("pose")
-        style_index = first_en("style")
+        character_idxs = indices_for("character")
+        costume_idxs = indices_for("costume")
+        pose_idxs = indices_for("pose")
+        style_idxs = indices_for("style")
 
-        if character_index:
+        if character_idxs:
             lines.append(
-                f"- Character: use the person in image {character_index}; keep face shape, features, hairstyle, hair color and overall presence consistent."
+                f"- Character: use the person in {fmt_en(character_idxs)}; keep face shape, features, hairstyle, hair color and overall presence consistent."
             )
         if subject:
             lines.append(f"- Character notes: {subject}.")
-        if costume_index:
+        if costume_idxs:
             lines.append(
-                f"- Costume: dress the same person in the full outfit and accessories from image {costume_index}; keep cut, colors, materials and wearing style; do not copy its backdrop, display layout or model."
+                f"- Costume: dress the same person in the full outfit and accessories from {fmt_en(costume_idxs)}; keep cut, colors, materials and wearing style; do not copy its backdrop, display layout or model."
             )
-        if pose_index:
+        if pose_idxs:
             lines.append(
-                f"- Pose: follow the body posture, weight distribution, camera angle and framing of image {pose_index}; take only the pose, not its appearance or clothes."
+                f"- Pose: follow the body posture, weight distribution, camera angle and framing of {fmt_en(pose_idxs)}; take only the pose, not its appearance or clothes."
             )
-        if style_index:
+        if style_idxs:
             lines.append(
-                f"- Style: borrow the look, palette and lighting of image {style_index}; do not copy its subject or scene."
+                f"- Style: borrow the look, palette and lighting of {fmt_en(style_idxs)}; do not copy its subject or scene."
             )
-        leftover = [i + 1 for i, ref in enumerate(refs) if ref["role"] == "reference"]
+        leftover = [i + 1 for i, ref in enumerate(refs) if ref.get("role") not in known_primary]
         if leftover:
             lines.append(
-                "- Extra references: " + ", ".join(f"image {i}" for i in leftover) + " are supporting context only; do not copy them wholesale."
+                "- Extra references: " + fmt_en(leftover) + " are supporting context only; do not copy them wholesale."
             )
         if style["en"]:
             lines.append(f"- Style: {style['en']}.")

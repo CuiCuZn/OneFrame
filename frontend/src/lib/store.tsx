@@ -8,9 +8,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, ApiError } from "./api";
+import { api, ApiError, setOnUnauthorized } from "./api";
 import { applyTheme, persistTheme, resolveTheme, storedTheme, type ResolvedTheme, type ThemeMode } from "./theme";
-import type { AuthStatus, Catalog, Channel, Job, Model, Project } from "./types";
+import type { AuthStatus, Catalog, Channel, Job, Model, Project, ProjectList } from "./types";
 
 export interface Toast {
   id: number;
@@ -39,7 +39,7 @@ interface StoreValue {
   logout: () => Promise<void>;
   refreshModels: () => Promise<void>;
   refreshChannels: () => Promise<void>;
-  refreshProjects: () => Promise<void>;
+  refreshProjects: () => Promise<ProjectList | null>;
   refreshActiveJobs: () => Promise<Job[]>;
   saveSetting: (key: string, value: string) => Promise<void>;
   theme: ThemeMode;
@@ -127,7 +127,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setChannels(await api.channels.list());
   }, []);
 
-  const refreshProjects = useCallback(async () => {
+  const refreshProjects = useCallback(async (): Promise<ProjectList | null> => {
     try {
       const data = await api.projects.list({ include_folders: true });
       setProjects(data.items);
@@ -135,37 +135,44 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!current) return "";
         return data.items.some((item) => item.id === current) ? current : "";
       });
+      return data;
     } catch {
-      /* ignore */
+      return null;
     }
   }, []);
 
   const authBlocked = Boolean(auth?.auth_enabled && !auth.user);
+  const canPoll = auth !== null && !authBlocked && !error;
 
   const refreshActiveJobs = useCallback(async () => {
-    if (authBlocked) return [];
+    if (!canPoll) return [];
     try {
       const data = await api.jobs.list({ status: "active", limit: 50 });
-      setActiveJobs(data.items);
-      setActiveJobCount(data.total);
+      setActiveJobs((current) => {
+        const prevSig = current.map((j) => `${j.id}:${j.status}:${j.progress}:${j.stage}`).join("|");
+        const nextSig = data.items.map((j) => `${j.id}:${j.status}:${j.progress}:${j.stage}`).join("|");
+        return prevSig === nextSig ? current : data.items;
+      });
+      setActiveJobCount((current) => (current === data.total ? current : data.total));
       return data.items;
     } catch {
       return [];
     }
-  }, [authBlocked]);
+  }, [canPoll]);
 
   useEffect(() => {
-    if (!authBlocked) void refreshActiveJobs();
-  }, [authBlocked, refreshActiveJobs]);
+    if (canPoll) void refreshActiveJobs();
+  }, [canPoll, refreshActiveJobs]);
 
   useEffect(() => {
-    if (authBlocked) return;
+    if (!canPoll) return;
     const delay = activeJobCount > 0 ? 2500 : 6000;
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshActiveJobs();
     }, delay);
     return () => window.clearInterval(timer);
-  }, [authBlocked, activeJobCount, refreshActiveJobs]);
+  }, [canPoll, activeJobCount, refreshActiveJobs]);
 
   const refreshAuth = useCallback(async () => {
     try {
@@ -176,6 +183,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    let pending = false;
+    setOnUnauthorized(() => {
+      if (pending) return;
+      pending = true;
+      void refreshAuth().finally(() => {
+        pending = false;
+      });
+    });
+    return () => setOnUnauthorized(null);
+  }, [refreshAuth]);
 
   const refresh = useCallback(async () => {
     setLoading(true);

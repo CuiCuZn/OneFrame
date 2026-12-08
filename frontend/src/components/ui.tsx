@@ -1,4 +1,4 @@
-import { useEffect, useId, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useEsc } from "../lib/hooks";
@@ -112,9 +112,8 @@ export function Field({
   children: ReactNode;
   inline?: boolean;
 }) {
-  const id = useId();
   return (
-    <label className={`field ${inline ? "field-inline" : ""}`} htmlFor={id}>
+    <label className={`field ${inline ? "field-inline" : ""}`}>
       <span className="field-label">
         {label}
         {hint && <em>{hint}</em>}
@@ -123,6 +122,9 @@ export function Field({
     </label>
   );
 }
+
+let openModalCount = 0;
+let savedBodyOverflow = "";
 
 export function Modal({
   open,
@@ -144,10 +146,16 @@ export function Modal({
   useEsc(onClose, open);
   useEffect(() => {
     if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (openModalCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = "hidden";
+    }
+    openModalCount += 1;
     return () => {
-      document.body.style.overflow = previous;
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
     };
   }, [open]);
 

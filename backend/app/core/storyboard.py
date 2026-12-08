@@ -10,12 +10,16 @@ CAMERA_ANGLES = ["平视", "俯拍", "仰拍", "过肩", "主观视角", "低角
 CAMERA_MOVES = ["固定", "推镜", "拉镜", "横摇", "跟拍", "环绕", "升降", "手持"]
 
 _FOUNTAIN_HEADING_RE = re.compile(
-    r"^(?:(?:\.(?=\S))|(?:INT\.?/EXT\.?|EXT\.?/INT\.?|INT\.?|EXT\.?|I/E|EST\.?)\s+|(?:内景|外景|内外景|内/外)\s*[·.\-：:\s])",
+    r"^(?:(?:\.(?!\.)\S)|(?:INT\.?/EXT\.?|EXT\.?/INT\.?|INT\.?|EXT\.?|I/E|EST\.?)\s+|(?:内景|外景|内外景|内/外)\s*[·.\-：:\s])",
     re.IGNORECASE,
 )
 _CHAPTER_RE = re.compile(r"^(?:#{1,3}\s+(.+)|第[一二三四五六七八九十百千万0-9]+[章节幕回][^\n]*)$")
 _SCENE_PREFIX_RE = re.compile(r"^第[一二三四五六七八九十百千万0-9]+场[·.\-：:\s]*(.*)$")
-_TITLE_META_RE = re.compile(r"^(?:Title|Credit|Author|Authors|Source|Draft date|Contact)\s*:", re.IGNORECASE)
+_TITLE_META_RE = re.compile(
+    r"^(?:Title|Credit|Author|Authors|Source|Draft date|Date|Contact|Notes|Copyright)\s*:",
+    re.IGNORECASE,
+)
+_BONY_NOTE_RE = re.compile(r"^\[\[.*?\]\]$")
 
 
 def _split_heading(heading: str) -> tuple[str, str]:
@@ -52,10 +56,25 @@ def parse_fountain(raw_text: str) -> list[dict[str, Any]]:
     current: dict[str, Any] | None = None
     body_lines: list[str] = []
 
-    # Skip leading Fountain title-page key: value header block
+    # Skip leading Fountain title-page key: value header block (including indented continuation lines)
     idx = 0
-    while idx < len(lines) and (not lines[idx].strip() or _TITLE_META_RE.match(lines[idx].strip())):
-        idx += 1
+    in_title_meta = False
+    while idx < len(lines):
+        raw_line = lines[idx]
+        stripped_line = raw_line.strip()
+        if not stripped_line:
+            idx += 1
+            if in_title_meta:
+                break
+            continue
+        if _TITLE_META_RE.match(stripped_line):
+            in_title_meta = True
+            idx += 1
+            continue
+        if in_title_meta and (raw_line.startswith(" ") or raw_line.startswith("\t")):
+            idx += 1
+            continue
+        break
 
     def flush() -> None:
         nonlocal current, body_lines
@@ -91,6 +110,8 @@ def parse_fountain(raw_text: str) -> list[dict[str, Any]]:
             }
             continue
 
+        if _BONY_NOTE_RE.match(stripped):
+            continue
         if current is None:
             if not stripped:
                 continue
@@ -128,6 +149,7 @@ def parse_story_text(raw_text: str) -> list[dict[str, Any]]:
         first_line, _, rest = block.partition("\n")
         first_line = first_line.strip()
         chap_match = _CHAPTER_RE.match(first_line)
+        synthetic_heading = False
         if chap_match and not _SCENE_PREFIX_RE.match(first_line):
             chapter = (chap_match.group(1) or first_line).strip()
             if not rest.strip():
@@ -135,6 +157,7 @@ def parse_story_text(raw_text: str) -> list[dict[str, Any]]:
             body = rest.strip()
             scene_idx += 1
             heading = f"{chapter} · 场次 {scene_idx}"
+            synthetic_heading = True
         elif _SCENE_PREFIX_RE.match(first_line):
             scene_idx += 1
             heading = first_line
@@ -143,7 +166,8 @@ def parse_story_text(raw_text: str) -> list[dict[str, Any]]:
             scene_idx += 1
             heading = f"第 {scene_idx} 场" + (f" · {chapter}" if chapter else "")
             body = block
-        location, time_of_day = _split_heading(heading)
+            synthetic_heading = True
+        location, time_of_day = ("", "") if synthetic_heading else _split_heading(heading)
         scenes.append(
             {
                 "chapter": chapter,
@@ -167,7 +191,7 @@ def auto_shots_from_scene(scene: dict[str, Any]) -> list[dict[str, Any]]:
                 "title": "建立镜头",
                 "shot_size": "全景",
                 "camera_angle": "平视",
-                "camera_move": "缓慢推镜",
+                "camera_move": "推镜",
                 "duration_ms": 4000,
                 "prompt": scene.get("heading") or "场景建立镜头",
                 "dialogue": "",
@@ -205,8 +229,9 @@ def export_fountain(
 ) -> str:
     """Export project scenes and shots into standard Fountain (.fountain) format."""
 
+    safe_project = " ".join((project_name or "").splitlines()).strip()
     out: list[str] = [
-        f"Title: {project_name}",
+        f"Title: {safe_project}",
         "Credit: Created with OneFrame Director",
         "",
     ]
@@ -231,7 +256,7 @@ def export_fountain(
         for shot in shots:
             dur = (int(shot.get("duration_ms") or 4000)) / 1000
             meta = f"镜头 {shot.get('shot_no', 1)} · {shot.get('shot_size', '中景')} · {shot.get('camera_angle', '平视')} · {shot.get('camera_move', '固定')} · {dur:.1f}s"
-            note = (shot.get("prompt") or shot.get("title") or "").strip()
+            note = " ".join((shot.get("prompt") or shot.get("title") or "").splitlines()).replace("]]", "] ]").strip()
             out.append(f"[[{meta} | {note}]]" if note else f"[[{meta}]]")
         if shots:
             out.append("")

@@ -1,8 +1,9 @@
 """Model resolution: one selectable model == one vendor + one upstream model.
 
-There is deliberately no cross-vendor fallback.  A model either runs on its own
-channel or fails; the only automatic retry is trying another key of the *same*
-channel when the vendor explicitly rejects the credential or rate-limits it.
+There is deliberately no cross-vendor fallback and no intra-job retry.
+On 401/403/429 the current key enters cooldown and the current job fails
+explicitly; subsequent jobs automatically pick another healthy key from the
+same channel pool.
 """
 
 from __future__ import annotations
@@ -227,7 +228,7 @@ def estimate(model: dict[str, Any], req: GenRequest) -> dict[str, Any]:
 
 def pick_key(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any] | None:
     stamp = now_iso()
-    return db.one(
+    row = db.one(
         conn,
         """
         SELECT * FROM channel_keys
@@ -238,20 +239,10 @@ def pick_key(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any] | None
         """,
         (channel_id, stamp),
     )
-
-
-def available_keys(conn: sqlite3.Connection, channel_id: str) -> list[dict[str, Any]]:
-    stamp = now_iso()
-    return db.rows(
-        conn,
-        """
-        SELECT * FROM channel_keys
-        WHERE channel_id = ? AND enabled = 1
-          AND (cooldown_until IS NULL OR cooldown_until <= ?)
-        ORDER BY fail_count ASC, COALESCE(last_used_at, '0000') ASC, ok_count DESC
-        """,
-        (channel_id, stamp),
-    )
+    if row:
+        # Advance last_used_at immediately so concurrent jobs spread across the key pool.
+        conn.execute("UPDATE channel_keys SET last_used_at = ? WHERE id = ?", (stamp, row["id"]))
+    return row
 
 
 def channel_needs_key(conn: sqlite3.Connection, channel_id: str) -> bool:
@@ -289,7 +280,7 @@ def record_key_failure(conn: sqlite3.Connection, key_id: str | None, error: Prov
     )
     conn.execute(
         "UPDATE channel_keys SET status='error', fail_count=fail_count+1, last_used_at=?, "
-        "last_error=?, cooldown_until=? WHERE id=?",
+        "last_error=?, cooldown_until=COALESCE(?, cooldown_until) WHERE id=?",
         (now_iso(), error.message[:400], until, key_id),
     )
 

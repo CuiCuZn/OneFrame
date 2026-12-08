@@ -104,32 +104,75 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
     void loadAll();
   }, [resolvedProjectId]);
 
-  // Poll running canvas node jobs
+  // Poll running canvas node jobs without clobbering unsaved canvas edits
   const hasRunning = Object.keys(runningJobs).length > 0;
+  const pollBusyRef = useRef(false);
   useInterval(
     () => {
+      if (pollBusyRef.current) return;
       void (async () => {
         const entries = Object.entries(runningJobs);
         if (!entries.length) return;
-        const next = { ...runningJobs };
-        let anyDone = false;
-        for (const [nodeId, jobId] of entries) {
-          try {
-            const job = await api.jobs.get(jobId);
-            if (["succeeded", "failed", "canceled", "uncertain"].includes(job.status)) {
-              delete next[nodeId];
-              anyDone = true;
-              if (job.status === "succeeded") toast("画布节点生成完成，结果已回显", "success");
-              else if (job.status === "failed") toast(`节点执行失败：${job.error || "未知错误"}`, "error");
+        pollBusyRef.current = true;
+        try {
+          const finishedNodeIds: string[] = [];
+          const finishedAssets: Record<string, string> = {};
+          for (const [nodeId, jobId] of entries) {
+            try {
+              const job = await api.jobs.get(jobId);
+              if (["succeeded", "failed", "canceled", "uncertain"].includes(job.status)) {
+                finishedNodeIds.push(nodeId);
+                if (job.status === "succeeded") {
+                  const firstAsset = job.assets?.[0]?.id;
+                  if (firstAsset) finishedAssets[nodeId] = firstAsset;
+                  toast("画布节点生成完成，结果已回显", "success");
+                } else if (job.status === "failed") {
+                  toast(`节点执行失败：${job.error || "未知错误"}`, "error");
+                }
+              }
+            } catch {
+              finishedNodeIds.push(nodeId);
             }
-          } catch {
-            delete next[nodeId];
           }
-        }
-        if (anyDone) {
-          setRunningJobs(next);
-          await loadAll(activeId, true);
-          void refreshActiveJobs();
+          if (finishedNodeIds.length) {
+            setRunningJobs((current) => {
+              const updated = { ...current };
+              for (const nodeId of finishedNodeIds) delete updated[nodeId];
+              return updated;
+            });
+            if (resolvedProjectId && activeId) {
+              try {
+                const detail = await api.canvases.get(resolvedProjectId, activeId);
+                setBoard((current) =>
+                  current
+                    ? { ...current, asset_map: { ...current.asset_map, ...detail.asset_map } }
+                    : detail,
+                );
+                const serverOutputs = new Map<string, string>();
+                for (const sn of detail.nodes) {
+                  const out = sn.data?.output_asset_id;
+                  if (typeof out === "string" && out) serverOutputs.set(sn.id, out);
+                }
+                for (const [nid, aid] of Object.entries(finishedAssets)) {
+                  serverOutputs.set(nid, aid);
+                }
+                if (serverOutputs.size > 0) {
+                  setNodes((current) =>
+                    current.map((n) => {
+                      const outId = serverOutputs.get(n.id);
+                      if (!outId || !finishedNodeIds.includes(n.id)) return n;
+                      return { ...n, data: { ...n.data, output_asset_id: outId } };
+                    }),
+                  );
+                }
+              } catch {
+                /* keep local state */
+              }
+            }
+            void refreshActiveJobs();
+          }
+        } finally {
+          pollBusyRef.current = false;
         }
       })();
     },
@@ -245,20 +288,20 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
 
   const runNode = async (node: CanvasNode) => {
     if (!resolvedProjectId || !board) return;
-    if (dirty) {
-      await api.canvases.update(resolvedProjectId, board.id, {
-        nodes,
-        edges,
-        viewport: { x: 0, y: 0, zoom },
-      });
-      setDirty(false);
-    }
     const modelId = String(node.data.model_id || availableModels[0]?.id || "");
     if (!modelId) {
       toast("请先为生成节点选择一个可用模型", "error");
       return;
     }
     try {
+      if (dirty) {
+        await api.canvases.update(resolvedProjectId, board.id, {
+          nodes,
+          edges,
+          viewport: { x: 0, y: 0, zoom },
+        });
+        setDirty(false);
+      }
       const res = await api.canvases.runNode(resolvedProjectId, board.id, node.id, {
         model_id: modelId,
         aspect_ratio: String(node.data.aspect_ratio || "16:9"),
@@ -467,6 +510,7 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
                     onPointerDown={(e) => onPointerDownNode(node, e)}
                     onPointerMove={onPointerMoveNode}
                     onPointerUp={onPointerUpNode}
+                    onPointerCancel={onPointerUpNode}
                   >
                     <div className="canvas-node-head">
                       <Icon size={13} />

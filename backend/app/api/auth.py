@@ -53,6 +53,7 @@ def setup_admin(
     response: Response,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
+    conn.execute("BEGIN IMMEDIATE")
     if auth_core.has_admin(conn):
         # Once an admin exists, only a logged-in admin (or unprotected local mode) may call setup.
         if auth_core.is_auth_enabled(conn):
@@ -61,6 +62,8 @@ def setup_admin(
             raise Conflict("已存在管理员账号，请直接开启访问保护或登录管理")
 
     username = data.username.strip().lower()
+    if len(username) < 2:
+        raise Conflict("用户名至少需要 2 个有效字符")
     if db.one(conn, "SELECT id FROM users WHERE username = ?", (username,)):
         raise Conflict("该用户名已存在")
 
@@ -202,7 +205,7 @@ def patch_user(
         args.append(auth_core.hash_password(data.password))
     args.append(user_id)
     conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", args)
-    if not next_enabled:
+    if not next_enabled or data.password is not None:
         conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
     return auth_core.serialize_user(db.one(conn, "SELECT * FROM users WHERE id = ?", (user_id,)))
 

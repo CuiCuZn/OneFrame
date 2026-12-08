@@ -346,12 +346,11 @@ def new_id() -> str:
 
 @contextlib.contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
-    config.ensure_dirs()
     conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=8000")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA synchronous=NORMAL")
     try:
         yield conn
         conn.commit()
@@ -480,8 +479,16 @@ def _migrate_library_v3(conn: sqlite3.Connection) -> None:
 
 def _migrate_jobs_v5(conn: sqlite3.Connection) -> None:
     job_columns = _table_columns(conn, "jobs")
-    if "channel_name" not in job_columns:
+    needs_column = "channel_name" not in job_columns
+    if needs_column:
         conn.execute("ALTER TABLE jobs ADD COLUMN channel_name TEXT NOT NULL DEFAULT ''")
+    schema_ver = scalar(conn, "SELECT v FROM app_meta WHERE k = 'schema_version'")
+    try:
+        current_ver = int(schema_ver or 0)
+    except (TypeError, ValueError):
+        current_ver = 0
+    if not needs_column and current_ver >= 5:
+        return
 
     conn.execute(
         """
@@ -579,9 +586,13 @@ def _migrate_v7(conn: sqlite3.Connection, source: Path | None = None) -> None:
         row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     schema_ver = scalar(conn, "SELECT v FROM app_meta WHERE k = 'schema_version'")
+    try:
+        current_ver = int(schema_ver or 0)
+    except (TypeError, ValueError):
+        current_ver = 0
     needs_column = "adopted" not in asset_columns
     needs_table = "asset_refs" not in tables
-    needs_backfill = needs_column or needs_table or schema_ver != "7"
+    needs_backfill = needs_column or needs_table or current_ver < 7
 
     if needs_column or needs_table:
         _backup_copy(conn, source or config.DB_PATH, ".v6.bak")
@@ -887,6 +898,19 @@ def _migrate_v13(conn: sqlite3.Connection, source: Path | None = None) -> None:
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        # Take a versioned backup BEFORE executescript(SCHEMA) creates new tables on upgrades.
+        existing_tables = {
+            row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        if "app_meta" in existing_tables:
+            raw_ver = scalar(conn, "SELECT v FROM app_meta WHERE k = 'schema_version'")
+            try:
+                cur_ver = int(raw_ver or 0)
+            except (TypeError, ValueError):
+                cur_ver = 0
+            if 0 < cur_ver < 13:
+                _backup_copy(conn, config.DB_PATH, f".v{cur_ver}.bak")
         conn.executescript(SCHEMA)
         for key, value in config.DEFAULT_SETTINGS.items():
             conn.execute(
@@ -911,10 +935,12 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_folder ON assets(folder_id, created_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_project ON jobs(project_id, created_at DESC)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_channel_status ON jobs(channel_id, status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_source ON asset_refs(source_asset_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_asset_refs_target ON asset_refs(target_type, target_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_subtitles_asset ON asset_subtitles(asset_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order)")
@@ -926,6 +952,9 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_library_facets_lookup ON library_facets(field, level, value, item_id)"
+        )
         conn.execute(
             "INSERT INTO app_meta(k, v) VALUES ('schema_version', '13') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"

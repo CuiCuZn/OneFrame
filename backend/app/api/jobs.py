@@ -216,12 +216,18 @@ def cancel_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     if row["status"] in terminal_states():
         return {"ok": False, "message": "任务已结束"}
     if row["status"] == "queued":
-        conn.execute(
-            "UPDATE jobs SET status='canceled', canceled=1, stage='已取消', finished_at=? WHERE id=?",
+        updated = conn.execute(
+            "UPDATE jobs SET status='canceled', canceled=1, stage='已取消', finished_at=? "
+            "WHERE id=? AND status='queued'",
             (db.now(), job_id),
-        )
-        return {"ok": True, "message": "已取消"}
-    conn.execute("UPDATE jobs SET canceled=1, stage='取消中' WHERE id=?", (job_id,))
+        ).rowcount
+        if updated:
+            return {"ok": True, "message": "已取消"}
+    conn.execute(
+        "UPDATE jobs SET canceled=1, stage='取消中' "
+        "WHERE id=? AND status NOT IN ('succeeded', 'failed', 'canceled', 'uncertain')",
+        (job_id,),
+    )
     return {"ok": True, "message": "已请求取消，将在下次轮询时停止"}
 
 
@@ -232,7 +238,10 @@ async def retry_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         raise NotFound("任务不存在")
     if row["status"] not in ("failed", "canceled", "uncertain"):
         raise Conflict("只有失败、取消或待核对的任务可以重试")
-    await worker.runner.retry(job_id)
+    try:
+        await worker.runner.retry(job_id)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
     return {"ok": True}
 
 
@@ -243,7 +252,10 @@ async def resume_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         raise NotFound("任务不存在")
     if row["status"] != "uncertain" or not row.get("upstream_job_id"):
         raise Conflict("只有保留了上游任务编号的待核对任务可以恢复查询")
-    await worker.runner.resume(job_id)
+    try:
+        await worker.runner.resume(job_id)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
     return {"ok": True}
 
 
@@ -256,10 +268,16 @@ def delete_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         raise Conflict("任务进行中，请先取消")
     req = db.loads(row.get("request"), {})
     mask_path = req.get("mask_path")
+    count = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE job_id = ?", (job_id,)) or 0
+    deleted = conn.execute(
+        "DELETE FROM jobs WHERE id = ? AND status IN ('succeeded', 'failed', 'canceled', 'uncertain')",
+        (job_id,),
+    ).rowcount
+    if not deleted:
+        raise Conflict("任务状态已变更，无法删除")
+    conn.commit()
     if mask_path:
         storage.delete_files(mask_path)
-    count = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE job_id = ?", (job_id,)) or 0
-    conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
     return {"ok": True, "kept_assets": int(count)}
 
 

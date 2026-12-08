@@ -32,9 +32,13 @@ if not exist ".venv\Scripts\python.exe" (
   echo [1/3] Creating virtual environment...
   %PY% -m venv .venv
   if errorlevel 1 goto fail
+)
+
+if not exist ".venv\.deps-installed" (
   echo [2/3] Installing backend dependencies...
   ".venv\Scripts\python.exe" -m pip install --disable-pip-version-check -q -r backend\requirements.txt
   if errorlevel 1 goto fail
+  echo ok > ".venv\.deps-installed"
 )
 
 if not exist "frontend\dist\index.html" (
@@ -57,7 +61,7 @@ echo Starting OneFrame at http://127.0.0.1:8787
 echo Keep this window open. Press Ctrl+C to stop.
 echo.
 
-".venv\Scripts\python.exe" backend\run.py
+".venv\Scripts\python.exe" backend\run.py %*
 set "CODE=%ERRORLEVEL%"
 if not "%CODE%"=="0" (
   echo.

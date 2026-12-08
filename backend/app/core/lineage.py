@@ -139,7 +139,14 @@ def asset_brief(row: dict[str, Any], *, extra: dict[str, Any] | None = None) -> 
     return data
 
 
-def _resolve_use_item(conn: sqlite3.Connection, ref: dict[str, Any]) -> dict[str, Any]:
+def _resolve_use_item(
+    conn: sqlite3.Connection,
+    ref: dict[str, Any],
+    *,
+    asset_map: dict[str, dict[str, Any]] | None = None,
+    library_map: dict[str, dict[str, Any]] | None = None,
+    lib_roots: list[Path] | None = None,
+) -> dict[str, Any]:
     source = ref["source"]
     ref_id = ref["id"]
     variant = ref.get("variant") or "base"
@@ -156,7 +163,11 @@ def _resolve_use_item(conn: sqlite3.Connection, ref: dict[str, Any]) -> dict[str
         "adopted": False,
     }
     if source == "asset":
-        target = db.one(conn, "SELECT * FROM assets WHERE id = ?", (ref_id,))
+        target = (
+            asset_map.get(ref_id)
+            if asset_map is not None
+            else db.one(conn, "SELECT * FROM assets WHERE id = ?", (ref_id,))
+        )
         if target:
             path = storage.resolve_media(target["path"])
             item.update(
@@ -170,15 +181,19 @@ def _resolve_use_item(conn: sqlite3.Connection, ref: dict[str, Any]) -> dict[str
                 }
             )
     else:
-        target = db.one(conn, "SELECT * FROM library_items WHERE id = ?", (ref_id,))
+        target = (
+            library_map.get(ref_id)
+            if library_map is not None
+            else db.one(conn, "SELECT * FROM library_items WHERE id = ?", (ref_id,))
+        )
         if target:
             path_value = (
                 target.get("depth_path")
                 if variant == "depth" and target.get("depth_path")
                 else target.get("image_path")
             )
-            path = Path(path_value) if path_value else None
-            allowed = bool(path and path.is_file() and library.is_allowed(path))
+            path = library.resolve_item_path(path_value, roots=lib_roots, conn=conn)
+            allowed = bool(path)
             query = "?variant=depth" if variant == "depth" else ""
             thumb = f"/api/library/{ref_id}/file{query}{'&' if query else '?'}size=thumb"
             item.update(
@@ -227,7 +242,33 @@ def build_lineage(conn: sqlite3.Connection, row: dict[str, Any]) -> dict[str, An
             if job:
                 refs = db.loads(job.get("request"), {}).get("refs", [])
         raw_uses = normalize_refs(refs)
-    uses = [_resolve_use_item(conn, ref) for ref in raw_uses]
+
+    # Batch-fetch referenced assets & library_items to avoid N+1 queries.
+    asset_ids = list({ref["id"] for ref in raw_uses if ref["source"] == "asset"})
+    library_ids = list({ref["id"] for ref in raw_uses if ref["source"] != "asset"})
+    asset_map: dict[str, dict[str, Any]] = {}
+    if asset_ids:
+        marks = ",".join("?" for _ in asset_ids)
+        for arow in db.rows(conn, f"SELECT * FROM assets WHERE id IN ({marks})", asset_ids):
+            asset_map[arow["id"]] = arow
+    library_map: dict[str, dict[str, Any]] = {}
+    lib_roots: list[Path] | None = None
+    if library_ids:
+        marks = ",".join("?" for _ in library_ids)
+        for lrow in db.rows(conn, f"SELECT * FROM library_items WHERE id IN ({marks})", library_ids):
+            library_map[lrow["id"]] = lrow
+        lib_roots = [r.resolve() for r in library.allowed_roots(conn=conn)]
+
+    uses = [
+        _resolve_use_item(
+            conn,
+            ref,
+            asset_map=asset_map,
+            library_map=library_map,
+            lib_roots=lib_roots,
+        )
+        for ref in raw_uses
+    ]
 
     # 2. Library item link (if this asset was saved into reference library "我的作品").
     lib_row = db.one(

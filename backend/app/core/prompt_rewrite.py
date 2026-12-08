@@ -47,7 +47,7 @@ Rules:
 7. Write one paragraph, 80–160 words."""
 
 _THINK = re.compile(r"<think\b[^>]*>.*?</think\s*>", re.I | re.S)
-_UNCLOSED_THINK = re.compile(r"^<think\b[^>]*>.*$", re.I | re.S)
+_UNCLOSED_THINK = re.compile(r"<think\b[^>]*>.*$", re.I | re.S)
 _FENCE = re.compile(r"^```(?:[a-zA-Z0-9_-]+)?\s*|\s*```$")
 _PREFIX = re.compile(r"^(?:改写后的)?(?:提示词|prompt)\s*[:：]\s*", re.I)
 _QUOTE_PAIRS = {('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("‘", "’")}
@@ -56,7 +56,7 @@ _QUOTE_PAIRS = {('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("‘", 
 def _channel_key(conn: sqlite3.Connection) -> str:
     channel = db.one(
         conn,
-        "SELECT id FROM channels WHERE base_url = ? ORDER BY created_at LIMIT 1",
+        "SELECT id FROM channels WHERE base_url = ? AND enabled = 1 ORDER BY created_at LIMIT 1",
         (BASE_URL,),
     )
     if channel:
@@ -71,7 +71,7 @@ def _channel_key(conn: sqlite3.Connection) -> str:
 
 def clean_completion(text: str) -> str:
     text = text.replace("\r\n", "\n").strip()
-    text = _THINK.sub("", text)
+    text = _THINK.sub("", text).strip()
     text = _UNCLOSED_THINK.sub("", text).strip()
     text = _FENCE.sub("", text).strip()
     text = _PREFIX.sub("", text).strip()

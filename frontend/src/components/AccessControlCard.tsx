@@ -3,7 +3,7 @@ import { KeyRound, Shield, ShieldCheck, Trash2, UserPlus } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
 import type { AuthUser, UserRole } from "../lib/types";
-import { Badge, Button, Field, IconButton, Toggle } from "./ui";
+import { Badge, Button, Field, IconButton, Modal, Toggle } from "./ui";
 
 const ROLE_LABEL: Record<UserRole, string> = {
   admin: "管理员",
@@ -24,6 +24,9 @@ export default function AccessControlCard() {
   const [newRole, setNewRole] = useState<UserRole>("editor");
   const [newPass, setNewPass] = useState("");
   const [creating, setCreating] = useState(false);
+  const [resetTarget, setResetTarget] = useState<AuthUser | null>(null);
+  const [resetPass, setResetPass] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
 
   const enabled = Boolean(auth?.auth_enabled);
   const hasAdmin = Boolean(auth?.has_admin);
@@ -113,18 +116,27 @@ export default function AccessControlCard() {
     }
   };
 
-  const resetPassword = async (user: AuthUser) => {
-    const next = window.prompt(`为「${user.display_name}」设置新密码（至少 4 位）`);
-    if (!next) return;
-    if (next.length < 4) {
+  const resetPassword = (user: AuthUser) => {
+    setResetTarget(user);
+    setResetPass("");
+  };
+
+  const confirmResetPassword = async () => {
+    if (!resetTarget) return;
+    if (resetPass.length < 4) {
       toast("密码至少 4 位", "error");
       return;
     }
+    setResetBusy(true);
     try {
-      await api.auth.patchUser(user.id, { password: next });
-      toast("密码已重置", "success");
+      await api.auth.patchUser(resetTarget.id, { password: resetPass });
+      toast("密码已重置并撤销该成员旧会话", "success");
+      setResetTarget(null);
+      setResetPass("");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "重置失败", "error");
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -284,6 +296,46 @@ export default function AccessControlCard() {
           </>
         )}
       </div>
+      <Modal
+        open={Boolean(resetTarget)}
+        title={`重置密码 · ${resetTarget?.display_name ?? ""}`}
+        subtitle="重置后该成员在其他设备上的登录会话会立即失效。"
+        width={420}
+        onClose={() => {
+          setResetTarget(null);
+          setResetPass("");
+        }}
+        footer={
+          <>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setResetTarget(null);
+                setResetPass("");
+              }}
+            >
+              取消
+            </Button>
+            <Button variant="primary" loading={resetBusy} onClick={() => void confirmResetPassword()}>
+              确认重置
+            </Button>
+          </>
+        }
+      >
+        <Field label="新密码（至少 4 位）">
+          <input
+            className="input"
+            type="password"
+            value={resetPass}
+            onChange={(event) => setResetPass(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void confirmResetPassword();
+            }}
+            placeholder="输入新密码"
+            autoFocus
+          />
+        </Field>
+      </Modal>
     </section>
   );
 }

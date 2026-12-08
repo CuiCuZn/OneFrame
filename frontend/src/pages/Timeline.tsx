@@ -103,7 +103,18 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     }
   }, [resolvedProjectId, activeId, toast]);
 
+  const seekTo = useCallback((ms: number) => {
+    const clamped = Math.max(0, Math.round(ms));
+    playRef.current.head = clamped;
+    playRef.current.lastTs = performance.now();
+    setPlayheadMs(clamped);
+  }, []);
+
   useEffect(() => {
+    setPlaying(false);
+    seekTo(0);
+    setSelected(null);
+    setRenderedAsset(null);
     void loadList();
   }, [resolvedProjectId]);
 
@@ -111,7 +122,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     if (!resolvedProjectId) return;
     setActiveId(tid);
     setPlaying(false);
-    setPlayheadMs(0);
+    seekTo(0);
     setSelected(null);
     try {
       const detail = await api.timelines.get(resolvedProjectId, tid);
@@ -126,7 +137,6 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
   // Playback ticker
   useEffect(() => {
     playRef.current.playing = playing;
-    playRef.current.head = playheadMs;
     if (!playing) return;
     let raf = 0;
     playRef.current.lastTs = performance.now();
@@ -191,11 +201,16 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
   useEffect(() => {
     const el = previewVideoRef.current;
     if (!el || !activeVideoClip || !activePreviewAsset || activePreviewAsset.kind !== "video") return;
-    const offsetSec = ((playheadMs - activeVideoClip.start_ms) + activeVideoClip.trim_start_ms) / 1000;
-    if (Math.abs(el.currentTime - offsetSec) > 0.35) {
-      el.currentTime = Math.max(0, offsetSec);
+    const offsetSec = Math.max(0, ((playheadMs - activeVideoClip.start_ms) + activeVideoClip.trim_start_ms) / 1000);
+    if (Math.abs(el.currentTime - offsetSec) > (playing ? 0.5 : 0.12)) {
+      el.currentTime = offsetSec;
     }
-  }, [playheadMs, activeVideoClip?.id, activePreviewAsset?.url]);
+    if (playing && el.paused) {
+      void el.play().catch(() => { /* ignore autoplay restriction */ });
+    } else if (!playing && !el.paused) {
+      el.pause();
+    }
+  }, [playheadMs, playing, activeVideoClip?.id, activePreviewAsset?.url]);
 
   const createTimeline = async (fromStoryboard: boolean) => {
     if (!resolvedProjectId) return;
@@ -223,8 +238,8 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     }
   };
 
-  const saveTimeline = async (saveSnapshot = false, snapshotLabel = "") => {
-    if (!resolvedProjectId || !timeline) return;
+  const saveTimeline = async (saveSnapshot = false, snapshotLabel = ""): Promise<boolean> => {
+    if (!resolvedProjectId || !timeline) return false;
     setSaving(true);
     try {
       const updated = await api.timelines.update(resolvedProjectId, timeline.id, {
@@ -236,8 +251,10 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
       setTracks(updated.tracks);
       setDirty(false);
       toast(saveSnapshot ? "已保存并创建历史快照" : "时间线已保存", "success");
+      return true;
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "保存失败", "error");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -276,7 +293,8 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
   const renderMp4 = async () => {
     if (!resolvedProjectId || !timeline) return;
     if (dirty) {
-      await saveTimeline(false);
+      const saved = await saveTimeline(false);
+      if (!saved) return;
     }
     setRendering(true);
     try {
@@ -501,32 +519,17 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                   </Field>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                     <Field label="开始时间 (秒)">
-                      <input
-                        className="input"
-                        style={{ height: 30, fontSize: 12 }}
-                        type="number"
-                        step="0.2"
-                        value={(selectedClip.start_ms / 1000).toFixed(1)}
-                        onChange={(e) =>
-                          updateSelectedClip({
-                            start_ms: Math.max(0, Math.round(Number(e.target.value || 0) * 1000)),
-                          })
-                        }
+                      <SecNumberInput
+                        valueMs={selectedClip.start_ms}
+                        minMs={0}
+                        onCommit={(ms) => updateSelectedClip({ start_ms: ms })}
                       />
                     </Field>
                     <Field label="持续时长 (秒)">
-                      <input
-                        className="input"
-                        style={{ height: 30, fontSize: 12 }}
-                        type="number"
-                        step="0.2"
-                        min="0.2"
-                        value={(selectedClip.duration_ms / 1000).toFixed(1)}
-                        onChange={(e) =>
-                          updateSelectedClip({
-                            duration_ms: Math.max(200, Math.round(Number(e.target.value || 1) * 1000)),
-                          })
-                        }
+                      <SecNumberInput
+                        valueMs={selectedClip.duration_ms}
+                        minMs={200}
+                        onCommit={(ms) => updateSelectedClip({ duration_ms: ms })}
                       />
                     </Field>
                   </div>
@@ -542,18 +545,10 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                   ) : (
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                       <Field label="源裁切起点 (秒)">
-                        <input
-                          className="input"
-                          style={{ height: 30, fontSize: 12 }}
-                          type="number"
-                          step="0.2"
-                          min="0"
-                          value={(selectedClip.trim_start_ms / 1000).toFixed(1)}
-                          onChange={(e) =>
-                            updateSelectedClip({
-                              trim_start_ms: Math.max(0, Math.round(Number(e.target.value || 0) * 1000)),
-                            })
-                          }
+                        <SecNumberInput
+                          valueMs={selectedClip.trim_start_ms}
+                          minMs={0}
+                          onCommit={(ms) => updateSelectedClip({ trim_start_ms: ms })}
                         />
                       </Field>
                       {selectedTrack.kind === "audio" && (
@@ -639,7 +634,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                 onClick={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   const sec = Math.max(0, (event.clientX - rect.left) / PX_PER_SEC);
-                  setPlayheadMs(Math.round(sec * 1000));
+                  seekTo(sec * 1000);
                 }}
               >
                 {Array.from({ length: Math.ceil(totalDurationMs / 2000) + 1 }, (_, i) => (
@@ -720,7 +715,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                         style={{ left, width }}
                         onClick={() => {
                           setSelected({ trackId: track.id, clipId: clip.id });
-                          setPlayheadMs(clip.start_ms);
+                          seekTo(clip.start_ms);
                         }}
                       >
                         {track.kind === "video" && asset?.thumb_url && (
@@ -817,5 +812,54 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
         </div>
       </Modal>
     </>
+  );
+}
+
+function SecNumberInput({
+  valueMs,
+  minMs = 0,
+  onCommit,
+}: {
+  valueMs: number;
+  minMs?: number;
+  onCommit: (ms: number) => void;
+}) {
+  const [draft, setDraft] = useState((valueMs / 1000).toFixed(1));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft((valueMs / 1000).toFixed(1));
+  }, [valueMs, focused]);
+
+  const commit = () => {
+    const parsed = Number(draft.trim());
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.max(minMs, Math.round(parsed * 1000));
+      onCommit(clamped);
+      setDraft((clamped / 1000).toFixed(1));
+    } else {
+      setDraft((valueMs / 1000).toFixed(1));
+    }
+  };
+
+  return (
+    <input
+      className="input"
+      style={{ height: 30, fontSize: 12 }}
+      type="text"
+      inputMode="decimal"
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.currentTarget.blur();
+        }
+      }}
+    />
   );
 }

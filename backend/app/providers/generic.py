@@ -22,7 +22,11 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import re
 from typing import Any
+from urllib.parse import quote
+
+import httpx
 
 from ..errors import ProviderError, Unsupported
 from .base import (
@@ -67,15 +71,18 @@ PLACEHOLDERS = (
 )
 
 
+_PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
+
+
 def _substitute(value: Any, mapping: dict[str, Any]) -> Any:
     if isinstance(value, str):
         exact = value[2:-2] if value.startswith("{{") and value.endswith("}}") else None
         if exact and exact in mapping:
             return mapping[exact]
-        for key, replacement in mapping.items():
-            if f"{{{{{key}}}}}" in value:
-                value = value.replace(f"{{{{{key}}}}}", str(replacement))
-        return value
+        return _PLACEHOLDER_RE.sub(
+            lambda m: str(mapping[m.group(1)]) if m.group(1) in mapping else m.group(0),
+            value,
+        )
     if isinstance(value, list):
         return [_substitute(item, mapping) for item in value]
     if isinstance(value, dict):
@@ -93,6 +100,10 @@ def _collect(config: dict[str, Any], payload: dict[str, Any], kind: str, base_ur
         items = [payload]
     outputs: list[Output] = []
     for item in items:
+        if isinstance(item, str) and item.strip():
+            final_url = absolute_url(base_url, item.strip()) if base_url else item.strip()
+            outputs.append(Output(url=final_url, kind=kind, mime=mime_for(kind, url=final_url)))
+            continue
         if not isinstance(item, dict):
             continue
         b64_path = response.get("b64")
@@ -195,9 +206,12 @@ class GenericAdapter(Adapter):
         resp = await ctx.client.request(method, ctx.url(path), **kwargs)
         raise_for_status(resp, "自定义接口请求")
         if config.get("response", {}).get("mode") == "binary":
+            raw_ct = (resp.headers.get("content-type") or "image/png").split(";")[0].strip().lower()
+            if not resp.content:
+                raise ProviderError("接口返回了空的二进制结果", kind="upstream")
             return SubmitResult(
-                outputs=[Output(data=resp.content, mime=resp.headers.get("content-type", "image/png"),
-                                kind="video" if "video" in resp.headers.get("content-type", "") else "image")]
+                outputs=[Output(data=resp.content, mime=raw_ct or "image/png",
+                                kind="video" if "video" in raw_ct else "image")]
             )
         payload = parse_json(resp, "解析自定义接口响应")
         response = config.get("response") or {}
@@ -225,11 +239,17 @@ class GenericAdapter(Adapter):
     async def poll(self, ctx: ProviderContext, handle: SubmitResult) -> PollResult:
         config = self._config(ctx)
         poll = config.get("poll") or {}
-        path = str(poll.get("path", "")).replace("{{id}}", str(handle.upstream_id))
+        safe_id = quote(str(handle.upstream_id), safe="")
+        path = str(poll.get("path", "")).replace("{{id}}", safe_id)
         if not path:
             raise ProviderError("自定义接口缺少轮询路径", kind="params", retryable=False)
         headers = self._headers(ctx, config)
-        resp = await ctx.client.get(ctx.url(path), headers=headers, timeout=60)
+        try:
+            resp = await ctx.client.get(ctx.url(path), headers=headers, timeout=60)
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"查询自定义任务网络异常：{type(exc).__name__}", kind="network", retryable=True
+            ) from exc
         raise_for_status(resp, "查询自定义任务")
         payload = parse_json(resp, "解析自定义任务")
         status = str(pick(payload, poll.get("status", "status"), "")).lower()

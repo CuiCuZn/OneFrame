@@ -66,7 +66,11 @@ export default function Models() {
   const [presetOpen, setPresetOpen] = useState(false);
   const [channelModal, setChannelModal] = useState<{ open: boolean; channel?: Channel }>({ open: false });
   const [modelModal, setModelModal] = useState<{ open: boolean; model?: Model }>({ open: false });
-  const [keyChannel, setKeyChannel] = useState<Channel | null>(null);
+  const [keyChannelId, setKeyChannelId] = useState<string | null>(null);
+  const keyChannel = useMemo(
+    () => (keyChannelId ? channels.find((item) => item.id === keyChannelId) ?? null : null),
+    [channels, keyChannelId],
+  );
   const [busy, setBusy] = useState("");
   const protocols = catalog?.protocols ?? [];
   const presets = catalog?.presets ?? [];
@@ -204,7 +208,7 @@ export default function Models() {
                     测试
                   </Button>
                   {channel.protocol !== "mock" && (
-                    <Button size="sm" variant="ghost" icon={<KeyRound size={13} />} onClick={() => setKeyChannel(channel)}>
+                    <Button size="sm" variant="ghost" icon={<KeyRound size={13} />} onClick={() => setKeyChannelId(channel.id)}>
                       密钥
                     </Button>
                   )}
@@ -282,7 +286,13 @@ export default function Models() {
                       : "免费"}
                 </b>
                 <div className="faint">
-                  {model.price.mode === "per_second" ? "每秒" : model.price.mode === "per_request" ? "每次" : "每张"}
+                  {model.price.mode === "unconfigured"
+                    ? ""
+                    : model.price.mode === "per_second"
+                      ? "每秒"
+                      : model.price.mode === "per_request"
+                        ? "每次"
+                        : "每张"}
                 </div>
               </div>
               <div className="faint" style={{ fontSize: 11 }}>
@@ -337,9 +347,9 @@ export default function Models() {
 
       <KeysModal
         channel={keyChannel}
-        onClose={() => setKeyChannel(null)}
+        onClose={() => setKeyChannelId(null)}
         onChanged={async () => {
-          await refreshChannels();
+          await Promise.all([refreshChannels(), refreshModels()]);
         }}
       />
     </>
@@ -554,9 +564,23 @@ function KeysModal({
   };
 
   const remove = async (id: string) => {
-    await api.channels.removeKey(channel.id, id);
-    await onChanged();
-    toast("已删除");
+    try {
+      await api.channels.removeKey(channel.id, id);
+      await onChanged();
+      toast("已删除");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除失败", "error");
+    }
+  };
+
+  const reset = async (id: string) => {
+    try {
+      await api.channels.resetKey(channel.id, id);
+      await onChanged();
+      toast("状态已重置", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "重置失败", "error");
+    }
   };
 
   return (
@@ -568,7 +592,7 @@ function KeysModal({
             <span className="key-label">{key.label}</span>
             <span className="key-mask">{key.masked}</span>
             {key.status === "error" && <span className="badge badge-error">异常</span>}
-            <IconButton label="重置状态" onClick={() => void api.channels.resetKey(channel.id, key.id).then(onChanged)}>
+            <IconButton label="重置状态" onClick={() => void reset(key.id)}>
               <RefreshCw size={14} />
             </IconButton>
             <IconButton label="删除密钥" onClick={() => void remove(key.id)}>
@@ -661,7 +685,9 @@ function ModelModal({
       setResponseFormat("url");
     }
     setDiscover(null);
-  }, [open, model, channels]);
+    // Intentionally omit `channels` so background refreshes don't wipe unsaved form edits while open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, model?.id]);
 
   useEffect(() => {
     if (!open || model) return;
@@ -885,12 +911,15 @@ function ModelModal({
           画幅（1:1 / 4:3 / 3:4 / 16:9 / 9:16）与清晰度（1K / 2K / 4K）在创作台统一选择，这里无需配置尺寸。
         </p>
       ) : (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
           <Field label="可选时长（秒）">
             <input className="input" value={durationText} onChange={(event) => setDurationText(event.target.value)} />
           </Field>
           <Field label="可选分辨率">
             <input className="input" value={resolutionText} onChange={(event) => setResolutionText(event.target.value)} />
+          </Field>
+          <Field label="可选画幅">
+            <input className="input" value={aspectText} onChange={(event) => setAspectText(event.target.value)} placeholder="16:9, 9:16, 1:1" />
           </Field>
         </div>
       )}

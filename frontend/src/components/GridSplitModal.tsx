@@ -85,25 +85,25 @@ export default function GridSplitModal({
     >
       {!asset ? null : (
         <div className="split-layout">
-          <div
-            className="split-preview"
-            style={{ backgroundImage: `url(${asset.url})` }}
-          >
-            <div
-              className="split-grid"
-              style={{ gridTemplateColumns: `repeat(${columns}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}
-            >
-              {all.map((index) => (
-                <button
-                  key={index}
-                  type="button"
-                  className={`split-cell ${selected.includes(index) ? "is-on" : ""}`}
-                  onClick={() => toggle(index)}
-                  title={selected.includes(index) ? "取消这一格" : "选择这一格"}
-                >
-                  {selected.includes(index) && <Check size={14} />}
-                </button>
-              ))}
+          <div className="split-preview">
+            <div className="split-stage">
+              <img src={asset.url} alt="" className="split-img" />
+              <div
+                className="split-grid"
+                style={{ gridTemplateColumns: `repeat(${columns}, 1fr)`, gridTemplateRows: `repeat(${rows}, 1fr)` }}
+              >
+                {all.map((index) => (
+                  <button
+                    key={index}
+                    type="button"
+                    className={`split-cell ${selected.includes(index) ? "is-on" : ""}`}
+                    onClick={() => toggle(index)}
+                    title={selected.includes(index) ? "取消这一格" : "选择这一格"}
+                  >
+                    {selected.includes(index) && <Check size={14} />}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
           <div className="split-side">

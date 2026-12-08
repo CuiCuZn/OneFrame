@@ -51,10 +51,6 @@ export default function CompareModal({
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-      if (event.key === "Escape") {
-        onClose();
-        return;
-      }
       if (mode !== "overlay") return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
@@ -80,6 +76,23 @@ export default function CompareModal({
     [left, activeRight],
   );
 
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = overlayRef.current;
+    if (!el || !open || mode !== "overlay") return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.08 : 0.92;
+      setTop((value) => ({
+        ...value,
+        scale: Math.min(4, Math.max(0.4, Number((value.scale * factor).toFixed(3)))),
+      }));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [open, mode]);
+
   if (!left || !activeRight) return null;
 
   const beginDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -102,16 +115,6 @@ export default function CompareModal({
   const endDrag = () => {
     dragStart.current = null;
     setDragging(false);
-  };
-
-  const zoom = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (mode !== "overlay") return;
-    event.preventDefault();
-    const factor = event.deltaY < 0 ? 1.08 : 0.92;
-    setTop((value) => ({
-      ...value,
-      scale: Math.min(4, Math.max(0.4, Number((value.scale * factor).toFixed(3)))),
-    }));
   };
 
   return (
@@ -188,23 +191,32 @@ export default function CompareModal({
       ) : (
         <>
           <div
+            ref={overlayRef}
             className={`compare-overlay ${dragging ? "is-dragging" : ""}`}
             onPointerDown={beginDrag}
             onPointerMove={moveDrag}
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
-            onWheel={zoom}
           >
             <img className="compare-base" src={activeRight.url} alt={activeRight.label} />
-            <img
-              className="compare-top"
-              src={left.url}
-              alt={left.label}
+            <div
               style={{
+                position: "absolute",
+                inset: 0,
+                overflow: "hidden",
                 clipPath: `inset(0 ${100 - position}% 0 0)`,
-                transform: `translate(${top.x}px, ${top.y}px) scale(${top.scale})`,
+                pointerEvents: "none",
               }}
-            />
+            >
+              <img
+                className="compare-top"
+                src={left.url}
+                alt={left.label}
+                style={{
+                  transform: `translate(${top.x}px, ${top.y}px) scale(${top.scale})`,
+                }}
+              />
+            </div>
             <div className="compare-divider" style={{ left: `${position}%` }} />
             <span className="compare-label compare-label-left">{left.label}</span>
             <span className="compare-label compare-label-right">{activeRight.label}</span>

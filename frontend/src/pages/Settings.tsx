@@ -34,9 +34,13 @@ export default function SettingsPage() {
   const extraRoots = (system?.library_roots ?? []).filter((root) => root !== system?.data_dir);
 
   const saveRoots = async (roots: string[]) => {
-    await saveSetting("library_roots", roots.join(";"));
-    setSystem(await api.system());
-    toast("参考库目录已更新", "success");
+    try {
+      await saveSetting("library_roots", roots.join(";"));
+      setSystem(await api.system());
+      toast("参考库目录已更新", "success");
+    } catch (error) {
+      toast(error instanceof Error ? error.message : "保存目录失败", "error");
+    }
   };
 
   const addRoot = async () => {

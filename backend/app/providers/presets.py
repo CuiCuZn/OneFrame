@@ -80,7 +80,14 @@ VENDOR_PRESETS: list[dict[str, Any]] = [
                 },
                 "params": {},
                 "price": {"mode": "per_image", "amount": 0.04, "currency": "USD"},
-                "overrides": {},
+                "overrides": {
+                    "response_format": "omit",
+                    "size_map": {
+                        "1:1": "1024x1024",
+                        "2:3": "1024x1536",
+                        "3:2": "1536x1024",
+                    },
+                },
             },
             {
                 "key": "dall_e_3",
@@ -98,7 +105,13 @@ VENDOR_PRESETS: list[dict[str, Any]] = [
                 },
                 "params": {},
                 "price": {"mode": "per_image", "amount": 0.04, "currency": "USD"},
-                "overrides": {},
+                "overrides": {
+                    "size_map": {
+                        "1:1": "1024x1024",
+                        "9:16": "1024x1792",
+                        "16:9": "1792x1024",
+                    },
+                },
             },
         ],
     },

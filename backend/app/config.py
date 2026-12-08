@@ -54,12 +54,16 @@ MAX_ZIP_BYTES = int(os.environ.get("ONEFRAME_MAX_ZIP", str(100 * 1024 * 1024)))
 MAX_URL_BYTES = int(os.environ.get("ONEFRAME_MAX_URL", str(25 * 1024 * 1024)))
 MAX_SPLIT_CELLS = 16
 
-# Library indexing may only read below these roots (plus DATA_DIR).
+# Library indexing may only read below these roots (plus media/upload/thumb subdirs).
 LIBRARY_ROOTS = [
     Path(p).resolve()
     for p in os.environ.get("ONEFRAME_LIBRARY_ROOTS", "").split(os.pathsep)
     if p.strip()
 ]
+
+# Allow channel probes / local-channel downloads to connect to localhost or LAN hosts
+# (e.g. local ComfyUI / Ollama). Cloud metadata IPs remain blocked unconditionally.
+ALLOW_LOCAL_UPSTREAMS = os.environ.get("ONEFRAME_ALLOW_LOCAL_UPSTREAMS", "1").strip() != "0"
 
 APP_NAME = "OneFrame"
 APP_VERSION = "1.0.0"

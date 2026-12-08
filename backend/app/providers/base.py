@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 
+from .. import config
+from ..core import net
 from ..errors import ProviderError, Unsupported
 
 Modality = Literal["image", "video"]
@@ -119,20 +122,28 @@ class Adapter:
         return None
 
     # ── helpers ────────────────────────────────────────────────────────────
-    async def fetch_bytes(self, ctx: ProviderContext, url: str) -> bytes:
-        try:
-            resp = await ctx.client.get(url, timeout=ctx.timeout)
-        except httpx.HTTPError as exc:
-            raise ProviderError(
-                f"下载生成结果失败：{type(exc).__name__}", kind="network", retryable=True
-            ) from exc
-        if resp.status_code >= 400:
-            raise ProviderError(
-                f"下载生成结果失败（HTTP {resp.status_code}）", kind="upstream"
-            )
-        data = resp.content
-        if not data:
-            raise ProviderError("上游返回了空的生成结果", kind="upstream")
+    async def fetch_bytes(
+        self,
+        ctx: ProviderContext,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        auth_headers: dict[str, str] | None = None,
+        auth_origin: str | None = None,
+    ) -> bytes:
+        allow_private = config.ALLOW_LOCAL_UPSTREAMS and net.is_local_or_private_url(ctx.base_url)
+        data, _mime, _final = await net.stream_download(
+            ctx.client,
+            url,
+            max_bytes=config.MAX_ASSET_BYTES,
+            timeout=ctx.timeout,
+            headers=headers,
+            auth_origin=auth_origin or ctx.base_url,
+            auth_headers=auth_headers,
+            allow_private=allow_private,
+            error_cls=ProviderError,
+            label="生成结果",
+        )
         return data
 
 
@@ -196,8 +207,12 @@ def mime_for(kind: str, data: bytes | None = None, url: str | None = None) -> st
 
 
 def b64_bytes(value: str) -> bytes:
+    cleaned = (value or "").strip()
+    if cleaned.lower().startswith("data:") and "," in cleaned:
+        cleaned = cleaned.split(",", 1)[1]
+    cleaned = re.sub(r"\s+", "", cleaned)
     try:
-        return base64.b64decode(value, validate=True)
+        return base64.b64decode(cleaned, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ProviderError("图片响应不是合法的 base64 数据", kind="upstream", retryable=False) from exc
 
@@ -206,25 +221,39 @@ def data_url(mime: str, payload: bytes) -> str:
     return f"data:{mime};base64,{base64.b64encode(payload).decode('ascii')}"
 
 
+_CONTENT_POLICY_MARKERS = (
+    "content_policy_violation",
+    "moderation_blocked",
+    "safety",
+    "prohibited_content",
+    "nsfw",
+    "inappropriate content",
+    "policy violation",
+)
+
+
 def raise_for_status(resp: httpx.Response, action: str = "请求") -> None:
     """Translate HTTP failures into routing-relevant ProviderError kinds."""
 
     if resp.status_code < 400:
         return
     text = resp.text[:600] if resp.text else ""
+    lower = text.lower()
     status = resp.status_code
     if status in (401, 403):
         raise ProviderError(
             f"{action}鉴权失败（HTTP {status}）：{text}", kind="auth", status=status
         )
-    if status == 429:
+    if status in (402, 429):
+        label = "余额不足或配额受限" if status == 402 else "触发限流"
         raise ProviderError(
-            f"{action}触发限流（HTTP 429）：{text}", kind="quota", status=status
+            f"{action}{label}（HTTP {status}）：{text}", kind="quota", status=status
         )
     if status in (400, 404, 409, 413, 422):
+        is_content = status in (400, 422) and any(m in lower for m in _CONTENT_POLICY_MARKERS)
         raise ProviderError(
             f"{action}被拒绝（HTTP {status}）：{text}",
-            kind="params",
+            kind="content" if is_content else "params",
             status=status,
             retryable=False,
         )

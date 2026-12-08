@@ -5,7 +5,11 @@ from __future__ import annotations
 import base64
 import binascii
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpx
+
+from ..core import net
 from ..errors import ProviderError, Unsupported
 from .base import (
     Adapter,
@@ -40,7 +44,7 @@ class GeminiImageAdapter(Adapter):
     label = "Google Gemini / Imagen"
     modalities = {"image"}
     supports_reference = True
-    param_keys = ("aspect_ratio", "size", "sample_count")
+    param_keys = ("aspect_ratio", "resolution", "size", "sample_count")
     about = (
         "原生 Generative Language API。gemini-*-image 走 :generateContent（可带多张参考图），"
         "imagen-* 走 :predict。也可填自建代理地址。"
@@ -48,7 +52,10 @@ class GeminiImageAdapter(Adapter):
 
     def validate(self, req: GenRequest) -> None:
         super().validate(req)
-        if not _model_path(req.model).startswith("imagen") and req.count > 1:
+        is_imagen = _model_path(req.model).startswith("imagen")
+        if is_imagen and req.refs:
+            raise Unsupported("Imagen 协议暂不支持参考图，请改用 gemini-*-image 模型")
+        if not is_imagen and req.count > 1:
             raise Unsupported("Gemini 图像模型单次只返回一张，请把数量设为 1（或改用 Imagen）")
         if req.count > 4:
             raise Unsupported("Gemini 协议单次最多 4 张")
@@ -129,10 +136,15 @@ class GeminiImageAdapter(Adapter):
             text = " ".join(
                 part.get("text", "") for part in _parts_payload(payload) if part.get("text")
             )
-            reason = pick(payload, "promptFeedback.blockReason") or text[:200]
+            finish_reason = str(pick(payload, "candidates.0.finishReason") or "").upper()
+            safety_reasons = {"SAFETY", "IMAGE_SAFETY", "PROHIBITED_CONTENT", "RECITATION", "BLOCKLIST"}
+            block_reason = pick(payload, "promptFeedback.blockReason") or (
+                finish_reason if finish_reason in safety_reasons else ""
+            )
+            reason = block_reason or text[:200]
             raise ProviderError(
                 f"Gemini 没有返回图片{('：' + str(reason)) if reason else ''}",
-                kind="content" if reason else "upstream",
+                kind="content" if (block_reason or reason) else "upstream",
                 retryable=False,
             )
         return SubmitResult(outputs=outputs)
@@ -198,9 +210,14 @@ class GeminiVideoAdapter(Adapter):
 
     async def poll(self, ctx: ProviderContext, handle: SubmitResult) -> PollResult:
         headers = {**ctx.headers, "x-goog-api-key": ctx.api_key}
-        resp = await ctx.client.get(
-            ctx.url(f"/{handle.upstream_id}"), headers=headers, timeout=60
-        )
+        try:
+            resp = await ctx.client.get(
+                ctx.url(f"/{handle.upstream_id}"), headers=headers, timeout=60
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"查询 Veo 任务网络异常：{type(exc).__name__}", kind="network", retryable=True
+            ) from exc
         raise_for_status(resp, "查询 Veo 任务")
         payload = parse_json(resp, "解析 Veo 任务")
         if payload.get("error"):
@@ -208,8 +225,12 @@ class GeminiVideoAdapter(Adapter):
             message = error.get("message") if isinstance(error, dict) else str(error)
             return PollResult(failed=True, error=message or "Veo 任务失败")
         if not payload.get("done"):
-            progress = float(pick(payload, "metadata.progressPercent") or 0) / 100
-            return PollResult(progress=max(0.05, progress), raw=payload)
+            raw_pct = pick(payload, "metadata.progressPercent")
+            try:
+                progress = float(str(raw_pct or 0).rstrip("%")) / 100
+            except (TypeError, ValueError):
+                progress = 0.0
+            return PollResult(progress=max(0.05, min(0.99, progress)), raw=payload)
         response = payload.get("response") or {}
         uri = (
             pick(response, "generateVideoResponse.generatedSamples.0.video.uri")
@@ -219,8 +240,21 @@ class GeminiVideoAdapter(Adapter):
         )
         if not uri:
             raise ProviderError("Veo 已完成但没有返回视频地址", kind="upstream")
-        url = uri if "key=" in uri else f"{uri}{'&' if '?' in uri else '?'}key={ctx.api_key}"
-        data = await self.fetch_bytes(ctx, url)
+        # Pass the Gemini API key via header only when downloading from the same origin
+        # or Google's Generative Language host — never leak it in query strings or to CDNs.
+        auth_headers = {**ctx.headers, "x-goog-api-key": ctx.api_key} if ctx.api_key else {**ctx.headers}
+        uri_host = (urlsplit(str(uri)).hostname or "").lower()
+        auth_origin = (
+            str(uri)
+            if (net.same_origin(str(uri), ctx.base_url) or uri_host == "generativelanguage.googleapis.com")
+            else ctx.base_url
+        )
+        data = await self.fetch_bytes(
+            ctx,
+            str(uri),
+            auth_headers=auth_headers,
+            auth_origin=auth_origin,
+        )
         return PollResult(done=True, outputs=[Output(data=data, kind="video", mime="video/mp4")], progress=1.0, raw=payload)
 
 

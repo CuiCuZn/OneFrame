@@ -1,10 +1,16 @@
 param(
-    [string]$Path = "D:\0Z\ai-pose-gallery-zh",
+    [string]$Path = (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) "ai-pose-gallery-zh"),
     [string]$Repo = "https://github.com/anhao/ai-pose-gallery-zh.git",
-    [string]$BaseUrl = "http://127.0.0.1:8787"
+    [string]$BaseUrl = "http://127.0.0.1:8787",
+    [string]$Token = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+$headers = @{}
+if ($Token.Trim()) {
+    $headers["Authorization"] = "Bearer $($Token.Trim())"
+}
 
 Write-Host ""
 Write-Host "  OneFrame - import pose gallery" -ForegroundColor Cyan
@@ -33,18 +39,20 @@ if (Test-Path (Join-Path $Path "data\pose-zh.json")) {
     }
 }
 
-$settings = Invoke-RestMethod "$BaseUrl/api/settings"
+$normTarget = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+$settings = Invoke-RestMethod "$BaseUrl/api/settings" -Headers $headers
 $roots = [string]$settings.library_roots
-if ($roots -notlike "*$Path*") {
-    $newRoots = if ($roots.Trim()) { "$roots;$Path" } else { $Path }
-    $body = @{ values = @{ library_roots = $newRoots } } | ConvertTo-Json -Depth 4
-    Invoke-RestMethod "$BaseUrl/api/settings" -Method Put -Body $body -ContentType "application/json" | Out-Null
-    Write-Host "      Added library root: $Path"
+$existingRoots = @($roots -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\', '/') })
+if ($existingRoots -notcontains $normTarget) {
+    $newRoots = if ($roots.Trim()) { "$roots;$normTarget" } else { $normTarget }
+    $bodyBytes = [Text.Encoding]::UTF8.GetBytes((@{ values = @{ library_roots = $newRoots } } | ConvertTo-Json -Depth 4))
+    Invoke-RestMethod "$BaseUrl/api/settings" -Method Put -Headers $headers -Body $bodyBytes -ContentType "application/json; charset=utf-8" | Out-Null
+    Write-Host "      Added library root: $normTarget"
 }
 
 Write-Host "[2/2] Indexing metadata and thumbnails..."
-$importBody = @{ mode = "pose_gallery"; path = $Path; kind = "other" } | ConvertTo-Json
-$result = Invoke-RestMethod "$BaseUrl/api/library/import" -Method Post -Body $importBody -ContentType "application/json"
+$importBytes = [Text.Encoding]::UTF8.GetBytes((@{ mode = "pose_gallery"; path = $normTarget; kind = "other" } | ConvertTo-Json))
+$result = Invoke-RestMethod "$BaseUrl/api/library/import" -Method Post -Headers $headers -Body $importBytes -ContentType "application/json; charset=utf-8"
 Write-Host ""
 Write-Host "Done. scanned=$($result.scanned) added=$($result.added)" -ForegroundColor Green
 Write-Host "Open $BaseUrl/#/library to browse."

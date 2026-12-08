@@ -48,6 +48,30 @@ export function useInterval(callback: () => void, delay: number | null) {
   }, [delay]);
 }
 
+export function storageGet(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function storageSet(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* private mode or quota exceeded */
+  }
+}
+
+export function storageRemove(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function usePersistentState<T>(key: string, initial: T) {
   const [value, setValue] = useState<T>(() => {
     try {
@@ -58,28 +82,53 @@ export function usePersistentState<T>(key: string, initial: T) {
     }
   });
   useEffect(() => {
-    try {
-      window.localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      /* ignore */
-    }
+    storageSet(key, JSON.stringify(value));
   }, [key, value]);
   return [value, setValue] as const;
 }
 
+// Shared LIFO stack so pressing Escape closes only the top-most open modal/lightbox.
+const escStack: Array<() => void> = [];
+let escListening = false;
+
+function onGlobalEsc(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  const top = escStack[escStack.length - 1];
+  if (top) top();
+}
+
 export function useEsc(handler: () => void, active = true) {
+  const saved = useRef(handler);
+  useEffect(() => {
+    saved.current = handler;
+  }, [handler]);
   useEffect(() => {
     if (!active) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") handler();
+    const entry = () => saved.current();
+    escStack.push(entry);
+    if (!escListening) {
+      window.addEventListener("keydown", onGlobalEsc);
+      escListening = true;
+    }
+    return () => {
+      const idx = escStack.lastIndexOf(entry);
+      if (idx >= 0) escStack.splice(idx, 1);
+      if (escStack.length === 0 && escListening) {
+        window.removeEventListener("keydown", onGlobalEsc);
+        escListening = false;
+      }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [handler, active]);
+  }, [active]);
 }
 
 export function useCopy() {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
   const copy = useCallback(async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -92,9 +141,47 @@ export function useCopy() {
       area.remove();
     }
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1600);
   }, []);
   return { copied, copy };
+}
+
+export function useJobPoller<T extends { id: string; status: string }>(
+  job: T | null,
+  active: boolean,
+  fetcher: (id: string) => Promise<T>,
+  onUpdate: (next: T) => void,
+  intervalMs = 1200,
+) {
+  const fetchRef = useRef(fetcher);
+  const updateRef = useRef(onUpdate);
+  useEffect(() => {
+    fetchRef.current = fetcher;
+    updateRef.current = onUpdate;
+  }, [fetcher, onUpdate]);
+
+  useEffect(() => {
+    if (!active || !job || !["queued", "submitting", "running", "downloading"].includes(job.status)) {
+      return;
+    }
+    let alive = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const next = await fetchRef.current(job.id);
+        if (alive) updateRef.current(next);
+      } catch {
+        /* keep polling */
+      }
+    }, intervalMs);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [active, job?.id, job?.status, intervalMs]);
 }
 
 export function formatRelative(iso: string | null): string {

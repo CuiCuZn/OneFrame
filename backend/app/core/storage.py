@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -83,13 +84,24 @@ def sniff_mime(data: bytes, fallback: str = "application/octet-stream") -> str:
         return "image/webp"
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "audio/wav"
-    if data[:3] == b"ID3" or (len(data) >= 2 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0):
+    if data[:3] == b"ID3" or (
+        len(data) >= 2
+        and data[0] == 0xFF
+        and (data[1] & 0xE0) == 0xE0
+        and data[1] != 0xFE  # Exclude UTF-16LE BOM (0xFF 0xFE)
+        and (data[1] & 0x06) != 0x00  # Valid MPEG layer bits (00 is reserved)
+    ):
         return "audio/mpeg"
     if data[:4] == b"OggS":
         return "audio/ogg"
     if data[:4] == b"fLaC":
         return "audio/flac"
-    if data[4:8] == b"ftyp":
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"avif", b"avis"):
+            return "image/avif"
+        if brand in (b"M4A ", b"M4B ", b"M4P "):
+            return "audio/mp4"
         return "video/mp4"
     if data[:6] in (b"GIF87a", b"GIF89a"):
         return "image/gif"
@@ -103,13 +115,18 @@ def _thumb_path_for(source: Path) -> Path:
     return target
 
 
-def make_image_thumb(source: Path, size: int = 640) -> Path:
+def _save_image_thumb(image: Image.Image, source: Path, size: int = 640) -> Path:
     target = _thumb_path_for(source)
-    with Image.open(source) as image:
-        image = ImageOps.exif_transpose(image).convert("RGB")
-        image.thumbnail((size, size), Image.LANCZOS)
-        image.save(target, "WEBP", quality=84, method=4)
+    thumb = image.convert("RGB")
+    thumb.thumbnail((size, size), Image.LANCZOS)
+    thumb.save(target, "WEBP", quality=84, method=4)
     return target
+
+
+def make_image_thumb(source: Path, size: int = 640) -> Path:
+    with Image.open(source) as image:
+        image = ImageOps.exif_transpose(image)
+        return _save_image_thumb(image, source, size=size)
 
 
 def video_poster(source: Path, at: float = 0.6) -> Path | None:
@@ -138,11 +155,15 @@ def video_poster(source: Path, at: float = 0.6) -> Path | None:
             return None
     if not jpg.exists():
         return None
-    with Image.open(jpg) as image:
-        image = image.convert("RGB")
-        image.save(target, "WEBP", quality=84, method=4)
-    jpg.unlink(missing_ok=True)
-    return target
+    try:
+        with Image.open(jpg) as image:
+            image = image.convert("RGB")
+            image.save(target, "WEBP", quality=84, method=4)
+        return target
+    except Exception:
+        return None
+    finally:
+        jpg.unlink(missing_ok=True)
 
 
 def probe_video(source: Path) -> dict[str, Any]:
@@ -384,7 +405,7 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
             with Image.open(io.BytesIO(data)) as image:
                 image = ImageOps.exif_transpose(image)
                 record["width"], record["height"] = image.size
-            record["thumb_path"] = make_image_thumb(path).relative_to(config.DATA_DIR).as_posix()
+                record["thumb_path"] = _save_image_thumb(image, path).relative_to(config.DATA_DIR).as_posix()
         except Exception:  # pragma: no cover - defensive for exotic formats
             pass
     else:
@@ -397,14 +418,22 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
 
 
 def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str, Any]:
-    suffix = Path(filename or "").suffix.lower()
+    raw_suffix = Path(filename or "").suffix.lower()
     sniffed = sniff_mime(data)
-    if not mime or mime == "application/octet-stream":
-        mime = AUDIO_MIMES.get(suffix) or VIDEO_MIMES.get(suffix) or sniffed
-    elif suffix in AUDIO_MIMES and not mime.startswith("audio/"):
-        mime = AUDIO_MIMES[suffix]
+    if sniffed != "application/octet-stream":
+        mime = sniffed
+    elif not mime or mime == "application/octet-stream":
+        mime = AUDIO_MIMES.get(raw_suffix) or VIDEO_MIMES.get(raw_suffix) or sniffed
+    elif raw_suffix in AUDIO_MIMES and not mime.startswith("audio/"):
+        mime = AUDIO_MIMES[raw_suffix]
     digest = hashlib.sha256(data).hexdigest()[:12]
-    suffix = suffix or IMAGE_EXTS.get(mime) or AUDIO_EXTS.get(mime) or ".bin"
+    allowed_suffixes = set(IMAGE_EXTS.values()) | set(VIDEO_MIMES.keys()) | set(AUDIO_MIMES.keys())
+    suffix = (
+        IMAGE_EXTS.get(mime)
+        or AUDIO_EXTS.get(mime)
+        or (raw_suffix if raw_suffix in allowed_suffixes else None)
+        or (".mp4" if mime.startswith("video/") else ".bin")
+    )
     folder = config.UPLOAD_DIR / f"{datetime.now(UTC):%Y%m}"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{digest}-{uuid.uuid4().hex[:6]}{suffix}"
@@ -424,7 +453,7 @@ def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str
             with Image.open(io.BytesIO(data)) as image:
                 image = ImageOps.exif_transpose(image)
                 record["width"], record["height"] = image.size
-            record["thumb_path"] = make_image_thumb(path).relative_to(config.DATA_DIR).as_posix()
+                record["thumb_path"] = _save_image_thumb(image, path).relative_to(config.DATA_DIR).as_posix()
         except Exception:
             pass
     elif mime.startswith("video/"):
@@ -452,9 +481,9 @@ def save_mask(data: bytes, job_id: str) -> str:
 
 def _load_png(source: Path) -> Image.Image:
     with Image.open(source) as image:
-        image = ImageOps.exif_transpose(image).convert("RGBA")
         if image.width * image.height > 40_000_000 or max(image.size) > 8192:
             raise ValueError("图片超过 4000 万像素或单边 8192 像素")
+        image = ImageOps.exif_transpose(image).convert("RGBA")
         return image.copy()
 
 
@@ -491,13 +520,17 @@ def upscale_image(source: Path, factor: int) -> tuple[bytes, int, int]:
 
 
 def resolve_media(rel_path: str) -> Path | None:
-    """Return an absolute path only when it stays below DATA_DIR."""
+    """Return an absolute path only when it stays below allowed media directories."""
     if not rel_path:
         return None
     candidate = (config.DATA_DIR / rel_path).resolve() if not Path(rel_path).is_absolute() else Path(rel_path).resolve()
-    try:
-        candidate.relative_to(config.DATA_DIR)
-    except ValueError:
+    allowed_dirs = (
+        config.MEDIA_DIR.resolve(),
+        config.UPLOAD_DIR.resolve(),
+        config.THUMB_DIR.resolve(),
+        config.EXPORT_DIR.resolve(),
+    )
+    if not any(candidate == root or root in candidate.parents for root in allowed_dirs):
         return None
     return candidate if candidate.is_file() else None
 
@@ -514,7 +547,15 @@ def delete_files(*paths: str | None) -> None:
                 pass
 
 
-def disk_usage() -> dict[str, int]:
+_DISK_CACHE: tuple[float, dict[str, int]] | None = None
+_DISK_CACHE_TTL = 30.0
+
+
+def disk_usage(*, force: bool = False) -> dict[str, int]:
+    global _DISK_CACHE
+    now = time.monotonic()
+    if not force and _DISK_CACHE is not None and (now - _DISK_CACHE[0]) < _DISK_CACHE_TTL:
+        return dict(_DISK_CACHE[1])
     total = 0
     media = 0
     for path in config.DATA_DIR.rglob("*"):
@@ -526,7 +567,9 @@ def disk_usage() -> dict[str, int]:
             total += size
             if config.MEDIA_DIR in path.parents:
                 media += size
-    return {"total": total, "media": media}
+    result = {"total": total, "media": media}
+    _DISK_CACHE = (now, result)
+    return dict(result)
 
 
 def free_space(path: Path = config.DATA_DIR) -> int:

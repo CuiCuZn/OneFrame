@@ -37,7 +37,7 @@
   --code-bg: rgba(0, 0, 0, 0.25);
   --thumb-bg: #0f1216;
   --stage-soft: #0a0c0f;
-  --glow-neutral: var(--glow-neutral);
+  --glow-neutral: rgba(255, 255, 255, 0.025);
   --danger-text: #ff9d9d;
   --seg-active-bg: #1f242b;
   --seg-active-shadow: 0 1px 0 var(--fill-2) inset;

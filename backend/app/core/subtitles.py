@@ -11,7 +11,8 @@ _TIMECODE_RE = re.compile(
 _CUE_LINE_RE = re.compile(
     r"(?P<start>(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})\s*-->\s*(?P<end>(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3})"
 )
-_TAG_RE = re.compile(r"</?[^>]+>")
+_TAG_RE = re.compile(r"</?(?:[a-zA-Z][a-zA-Z0-9._-]*|\d{2}:\d{2}[^>]*)[^>]*>")
+_VTT_META_BLOCK_RE = re.compile(r"^(?:NOTE|STYLE|REGION)(?:\s|$)", re.IGNORECASE)
 
 
 def _parse_tc_ms(raw: str) -> int | None:
@@ -44,7 +45,8 @@ def normalize_segments(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]
             end_ms = int(item.get("end_ms", 0))
         except (TypeError, ValueError):
             continue
-        text = str(item.get("text") or "").strip()
+        text = str(item.get("text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = re.sub(r"\n\s*\n+", "\n", text)
         if not text:
             continue
         if end_ms <= start_ms:
@@ -64,6 +66,11 @@ def parse_subtitle_text(raw_text: str) -> list[dict[str, Any]]:
     total = len(lines)
     while idx < total:
         line = lines[idx].strip()
+        if _VTT_META_BLOCK_RE.match(line):
+            idx += 1
+            while idx < total and lines[idx].strip() != "":
+                idx += 1
+            continue
         match = _CUE_LINE_RE.search(line)
         if not match:
             idx += 1
@@ -73,7 +80,13 @@ def parse_subtitle_text(raw_text: str) -> list[dict[str, Any]]:
         idx += 1
         body_lines: list[str] = []
         while idx < total and lines[idx].strip() != "":
-            body_lines.append(lines[idx].strip())
+            nxt = lines[idx].strip()
+            # Stop before an adjacent cue lacking a blank separator line.
+            if _CUE_LINE_RE.search(nxt):
+                break
+            if nxt.isdigit() and idx + 1 < total and _CUE_LINE_RE.search(lines[idx + 1].strip()):
+                break
+            body_lines.append(nxt)
             idx += 1
         cue_text = _TAG_RE.sub("", "\n".join(body_lines)).strip()
         if start_ms is not None and end_ms is not None and cue_text:
@@ -103,5 +116,6 @@ def format_vtt(segments: list[dict[str, Any]]) -> str:
     for seg in norm:
         start = _format_tc(seg["start_ms"], ".")
         end = _format_tc(seg["end_ms"], ".")
-        blocks.append(f"{start} --> {end}\n{seg['text']}")
+        safe_text = seg["text"].replace("-->", "--&gt;")
+        blocks.append(f"{start} --> {end}\n{safe_text}")
     return "\n\n".join(blocks) + "\n"

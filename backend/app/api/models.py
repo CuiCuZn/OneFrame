@@ -205,5 +205,19 @@ def update_model(model_id: str, data: ModelIn, conn: sqlite3.Connection = Depend
 @router.delete("/{model_id}")
 def delete_model(model_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     _get(conn, model_id)
+    active = int(
+        db.scalar(
+            conn,
+            "SELECT COUNT(*) FROM jobs WHERE model_id = ? AND status IN ('queued', 'submitting', 'running', 'downloading')",
+            (model_id,),
+        )
+        or 0
+    )
+    if active > 0:
+        raise Conflict("该模型仍有进行中的任务，请等待完成或取消后再删除")
+    for setting_key in ("default_image_model", "default_video_model"):
+        cur = db.scalar(conn, "SELECT v FROM settings WHERE k = ?", (setting_key,))
+        if cur == model_id:
+            db.set_setting(conn, setting_key, "")
     conn.execute("DELETE FROM models WHERE id = ?", (model_id,))
     return {"ok": True}

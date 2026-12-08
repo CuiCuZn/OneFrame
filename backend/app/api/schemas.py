@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
+
+NonEmpty80 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+NonEmpty160 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+NonEmpty200 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+NonEmpty4000 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 
 
 class KeyIn(BaseModel):
     label: str = Field(default="", max_length=80)
-    secret: str = Field(min_length=1, max_length=4000)
+    secret: NonEmpty4000
     enabled: bool = True
 
 
 class ChannelIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: NonEmpty80
     protocol: str = Field(min_length=1, max_length=40)
     base_url: str = Field(default="", max_length=500)
     headers: dict[str, str] = Field(default_factory=dict)
@@ -76,10 +81,10 @@ class CapsIn(BaseModel):
 
 
 class ModelIn(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: NonEmpty80
     modality: Literal["image", "video"]
     channel_id: str = Field(min_length=1, max_length=64)
-    upstream_model: str = Field(min_length=1, max_length=160)
+    upstream_model: NonEmpty160
     description: str = Field(default="", max_length=500)
     enabled: bool = True
     caps: CapsIn = Field(default_factory=CapsIn)
@@ -182,13 +187,13 @@ class LockAssetIn(BaseModel):
 
 
 class AuthSetupIn(BaseModel):
-    username: str = Field(min_length=2, max_length=40)
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=40)]
     display_name: str = Field(default="", max_length=60)
     password: str = Field(min_length=4, max_length=128)
 
 
 class AuthLoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=40)
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -197,7 +202,7 @@ class AuthModeIn(BaseModel):
 
 
 class UserCreateIn(BaseModel):
-    username: str = Field(min_length=2, max_length=40)
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=40)]
     display_name: str = Field(default="", max_length=60)
     role: Literal["admin", "editor", "viewer"] = "editor"
     password: str = Field(min_length=4, max_length=128)
@@ -212,7 +217,7 @@ class UserPatchIn(BaseModel):
 
 class SceneIn(BaseModel):
     chapter: str = Field(default="", max_length=120)
-    heading: str = Field(min_length=1, max_length=200)
+    heading: NonEmpty200
     location: str = Field(default="", max_length=120)
     time_of_day: str = Field(default="", max_length=40)
     summary: str = Field(default="", max_length=500)
@@ -306,7 +311,7 @@ class TimelineTrackIn(BaseModel):
 
 
 class TimelineCreateIn(BaseModel):
-    name: str = Field(default="主时间线", min_length=1, max_length=80)
+    name: NonEmpty80 = "主时间线"
     width: int = Field(default=1280, ge=320, le=3840)
     height: int = Field(default=720, ge=240, le=2160)
     fps: int = Field(default=24, ge=12, le=60)
@@ -314,7 +319,7 @@ class TimelineCreateIn(BaseModel):
 
 
 class TimelineUpdateIn(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
+    name: NonEmpty80 | None = None
     width: int | None = Field(default=None, ge=320, le=3840)
     height: int | None = Field(default=None, ge=240, le=2160)
     fps: int | None = Field(default=None, ge=12, le=60)
@@ -323,14 +328,28 @@ class TimelineUpdateIn(BaseModel):
     snapshot_label: str = Field(default="", max_length=120)
 
 
+class CanvasNodeIn(BaseModel):
+    id: NonEmpty80
+    type: str = Field(default="note", max_length=40)
+    x: float = 0
+    y: float = 0
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class CanvasEdgeIn(BaseModel):
+    id: str = Field(default="", max_length=80)
+    source: NonEmpty80
+    target: NonEmpty80
+
+
 class CanvasCreateIn(BaseModel):
-    name: str = Field(default="创意画布", min_length=1, max_length=80)
+    name: NonEmpty80 = "创意画布"
 
 
 class CanvasUpdateIn(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=80)
-    nodes: list[dict[str, Any]] | None = None
-    edges: list[dict[str, Any]] | None = None
+    name: NonEmpty80 | None = None
+    nodes: list[CanvasNodeIn] | None = Field(default=None, max_length=300)
+    edges: list[CanvasEdgeIn] | None = Field(default=None, max_length=600)
     viewport: dict[str, Any] | None = None
 
 
@@ -396,9 +415,9 @@ class TranscribeIn(BaseModel):
 
 
 class PromptIn(BaseModel):
-    title: str = Field(min_length=1, max_length=80)
+    title: NonEmpty80
     category: Literal["quality", "camera", "lighting", "style", "custom"] = "custom"
-    text: str = Field(min_length=1, max_length=4000)
+    text: NonEmpty4000
     negative: str = Field(default="", max_length=4000)
     tags: str = Field(default="", max_length=200)
     favorite: bool = False

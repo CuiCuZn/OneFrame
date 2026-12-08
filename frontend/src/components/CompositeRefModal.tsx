@@ -94,7 +94,12 @@ export default function CompositeRefModal({
 
   const blob = () =>
     new Promise<Blob | null>((resolve) => {
-      canvasRef.current?.toBlob((value) => resolve(value), "image/png");
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        resolve(null);
+        return;
+      }
+      canvas.toBlob((value) => resolve(value), "image/png");
     });
 
   const download = async () => {
@@ -105,7 +110,7 @@ export default function CompositeRefModal({
     link.href = url;
     link.download = `oneframe-references-${Date.now()}.png`;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const useAsReference = async () => {

@@ -16,7 +16,7 @@ from .. import config, crypto, db
 from ..errors import ProviderError, Unsupported
 from ..providers import ProviderContext, RefImage
 from ..providers.base import SubmitResult
-from . import library, lineage, router, storage
+from . import library, lineage, net, router, storage
 
 POLL_TIMEOUT = {"image": 900, "video": 2400}
 
@@ -73,6 +73,7 @@ def _load_ref(path: Path, role: str, name: str, max_side: int = 2048) -> RefImag
 def _resolve_refs(conn, refs: list[dict], modality: str) -> list[RefImage]:
     resolved: list[RefImage] = []
     total = 0
+    lib_roots = [r.resolve() for r in library.allowed_roots(conn=conn)]
     for ref in refs[:16]:
         path: Path | None = None
         name = ref.get("name") or "reference"
@@ -86,8 +87,7 @@ def _resolve_refs(conn, refs: list[dict], modality: str) -> list[RefImage]:
             if item:
                 variant = ref.get("variant") or "base"
                 rel = item.get("depth_path") if variant == "depth" and item.get("depth_path") else item.get("image_path")
-                candidate = Path(rel) if rel else None
-                path = candidate if candidate and candidate.exists() and library.is_allowed(candidate) else None
+                path = library.resolve_item_path(rel, roots=lib_roots)
                 name = name if name != "reference" else (item.get("title") or "reference")[:40]
         if not path or not path.exists():
             continue
@@ -152,6 +152,7 @@ class JobRunner:
     def __init__(self) -> None:
         self._scheduler: asyncio.Task | None = None
         self._running: dict[str, asyncio.Task] = {}
+        self._running_modality: dict[str, str] = {}
         self._image_gate = asyncio.Semaphore(config.IMAGE_WORKERS)
         self._video_gate = asyncio.Semaphore(config.VIDEO_WORKERS)
         self._stopping = False
@@ -161,6 +162,7 @@ class JobRunner:
     async def start(self) -> None:
         self._stopping = False
         self._running.clear()
+        self._running_modality.clear()
         self._image_gate = asyncio.Semaphore(config.IMAGE_WORKERS)
         self._video_gate = asyncio.Semaphore(config.VIDEO_WORKERS)
         self._client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(180.0, connect=30.0))
@@ -207,24 +209,63 @@ class JobRunner:
             await asyncio.sleep(0.7)
 
     async def _tick(self) -> None:
-        capacity = config.IMAGE_WORKERS + config.VIDEO_WORKERS - len(self._running)
-        if capacity <= 0:
-            return
+        running_image = sum(1 for m in self._running_modality.values() if m != "video")
+        running_video = sum(1 for m in self._running_modality.values() if m == "video")
         with db.connect() as conn:
-            rows = db.rows(
-                conn,
-                "SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at LIMIT ?",
-                (capacity * 2,),
-            )
+            def _limit(key: str, default: int) -> int:
+                raw = db.scalar(conn, "SELECT v FROM settings WHERE k = ?", (key,))
+                try:
+                    return max(1, min(16, int(str(raw).strip())))
+                except (TypeError, ValueError):
+                    return default
+
+            max_img = _limit("max_parallel_image", config.IMAGE_WORKERS)
+            max_vid = _limit("max_parallel_video", config.VIDEO_WORKERS)
+            img_cap = max(0, max_img - running_image)
+            vid_cap = max(0, max_vid - running_video)
+            if img_cap <= 0 and vid_cap <= 0:
+                return
+            rows: list[dict] = []
+            if img_cap > 0:
+                rows.extend(
+                    db.rows(
+                        conn,
+                        "SELECT id, modality FROM jobs WHERE status = 'queued' AND modality != 'video' "
+                        "ORDER BY created_at LIMIT ?",
+                        (img_cap * 2,),
+                    )
+                )
+            if vid_cap > 0:
+                rows.extend(
+                    db.rows(
+                        conn,
+                        "SELECT id, modality FROM jobs WHERE status = 'queued' AND modality = 'video' "
+                        "ORDER BY created_at LIMIT ?",
+                        (vid_cap * 2,),
+                    )
+                )
         for row in rows:
-            if len(self._running) >= config.IMAGE_WORKERS + config.VIDEO_WORKERS:
-                break
             job_id = row["id"]
+            modality = row.get("modality") or "image"
             if job_id in self._running:
                 continue
+            if modality == "video":
+                if vid_cap <= 0:
+                    continue
+                vid_cap -= 1
+            else:
+                if img_cap <= 0:
+                    continue
+                img_cap -= 1
             task = asyncio.create_task(self._run(job_id), name=f"job-{job_id}")
             self._running[job_id] = task
-            task.add_done_callback(lambda _task, jid=job_id: self._running.pop(jid, None))
+            self._running_modality[job_id] = modality
+
+            def _cleanup(_task, jid=job_id) -> None:
+                self._running.pop(jid, None)
+                self._running_modality.pop(jid, None)
+
+            task.add_done_callback(_cleanup)
 
     # ── execution ──────────────────────────────────────────────────────────
     async def _run(self, job_id: str) -> None:
@@ -285,14 +326,21 @@ class JobRunner:
                 _set(conn, job_id, status="failed", stage="失败", error=exc.message, finished_at=db.now())
             return
 
-        with db.connect() as conn:
-            try:
-                refs = _resolve_refs(conn, request.get("refs", []), job["modality"])
-            except (Unsupported, OSError) as exc:
+        def _prep_refs_and_key():
+            with db.connect() as conn:
+                refs_local = _resolve_refs(conn, request.get("refs", []), job["modality"])
+                key_local = router.pick_key(conn, model["channel_id"]) if router.needs_key(model) else None
+            return refs_local, key_local
+
+        try:
+            refs, key = await asyncio.to_thread(_prep_refs_and_key)
+        except (Unsupported, OSError) as exc:
+            with db.connect() as conn:
                 _set(conn, job_id, status="failed", stage="失败", error=str(exc), finished_at=db.now())
-                return
-            key = router.pick_key(conn, model["channel_id"]) if router.needs_key(model) else None
-            if router.needs_key(model) and not key:
+            return
+
+        if router.needs_key(model) and not key:
+            with db.connect() as conn:
                 _set(
                     conn,
                     job_id,
@@ -301,10 +349,10 @@ class JobRunner:
                     error="该渠道没有可用密钥（缺失或全部冷却中）",
                     finished_at=db.now(),
                 )
-                return
+            return
 
         try:
-            req.mask = _load_mask(request)
+            req.mask = await asyncio.to_thread(_load_mask, request)
         except (Unsupported, OSError) as exc:
             with db.connect() as conn:
                 _set(conn, job_id, status="failed", stage="失败", error=str(exc), finished_at=db.now())
@@ -313,7 +361,7 @@ class JobRunner:
             with db.connect() as conn:
                 _set(conn, job_id, status="failed", stage="失败", error="局部重绘需要且只需要一张源图", finished_at=db.now())
             return
-        req.mask = _align_mask(refs, req.mask)
+        req.mask = await asyncio.to_thread(_align_mask, refs, req.mask)
         req.refs = refs
         try:
             with db.connect() as conn:
@@ -321,6 +369,11 @@ class JobRunner:
         except Unsupported as exc:
             with db.connect() as conn:
                 _set(conn, job_id, status="failed", stage="失败", error=exc.message, finished_at=db.now())
+            return
+
+        if self._canceled(job_id):
+            with db.connect() as conn:
+                _set(conn, job_id, status="canceled", stage="已取消", finished_at=db.now())
             return
 
         target = router.target(model)
@@ -487,6 +540,7 @@ class JobRunner:
         started = asyncio.get_event_loop().time()
         interval = max(2.0, float(handle.poll_after or 3.0))
         timeout = POLL_TIMEOUT.get(request.get("modality", "image"), 1800)
+        consecutive_errors = 0
         while True:
             if self._canceled(job_id):
                 with contextlib.suppress(Exception):
@@ -508,14 +562,27 @@ class JobRunner:
             await asyncio.sleep(interval)
             try:
                 polled = await target.adapter.poll(ctx, handle)
-            except ProviderError as exc:
+                consecutive_errors = 0
+            except Exception as raw_exc:
+                exc = raw_exc if isinstance(raw_exc, ProviderError) else _transport_error(raw_exc)
+                consecutive_errors += 1
                 with db.connect() as conn:
                     _attempt(conn, job_id, {"phase": "poll_error", "message": exc.message, "kind": exc.kind})
-                if exc.kind in ("network",) or exc.status in (500, 502, 503, 504):
-                    interval = min(interval * 1.4, 15)
+                retryable_poll = exc.kind in ("network", "connect", "quota") or exc.status in (
+                    429, 500, 502, 503, 504
+                )
+                if retryable_poll and consecutive_errors < 12:
+                    interval = min(interval * 1.4, 20.0)
                     continue
                 with db.connect() as conn:
-                    _set(conn, job_id, status="failed", error=exc.message, finished_at=db.now())
+                    _set(
+                        conn,
+                        job_id,
+                        status="uncertain" if retryable_poll else "failed",
+                        stage="待核对" if retryable_poll else "失败",
+                        error=exc.message,
+                        finished_at=db.now(),
+                    )
                 return
             if polled.failed:
                 with db.connect() as conn:
@@ -537,36 +604,57 @@ class JobRunner:
 
     # ── finishing ──────────────────────────────────────────────────────────
     async def _finish(self, job_id, target, request, outputs, external_url=None) -> None:
+        with db.connect() as conn:
+            existing_assets = [
+                r["id"] for r in db.rows(conn, "SELECT id FROM assets WHERE job_id = ?", (job_id,))
+            ]
+            if existing_assets:
+                _set(
+                    conn,
+                    job_id,
+                    status="succeeded",
+                    stage="完成",
+                    progress=1.0,
+                    finished_at=db.now(),
+                    error=None,
+                )
+                return
+            _set(conn, job_id, status="downloading", stage="保存结果中", progress=0.96)
         assets: list[str] = []
         refs_snapshot = _refs_snapshot(request.get("refs", []))
         source_id = (request.get("options") or {}).get("source_asset_id")
         parent_id = root_id = None
-        next_version = 1
+        source_base_version = 0
         if source_id:
             with db.connect() as conn:
                 source = db.one(conn, "SELECT * FROM assets WHERE id = ?", (source_id,))
                 if source:
                     parent_id = source["id"]
                     root_id = source.get("root_id") or source["id"]
-                    base = int(source.get("version") or 1) if root_id == source["id"] else 0
-                    existing = int(
-                        db.scalar(
-                            conn,
-                            "SELECT COALESCE(MAX(version), 0) FROM assets WHERE root_id = ?",
-                            (root_id,),
-                        )
-                        or 0
-                    )
-                    next_version = max(existing, base) + 1
+                    source_base_version = int(source.get("version") or 1) if root_id == source["id"] else 0
+        allow_private = config.ALLOW_LOCAL_UPSTREAMS and net.is_local_or_private_url(target.base_url)
+        download_errors: list[str] = []
         for index, output in enumerate(outputs):
             data = output.data
             if not data and output.url:
                 try:
-                    async with httpx.AsyncClient(timeout=180, follow_redirects=True) as client:
-                        resp = await client.get(output.url)
-                        resp.raise_for_status()
-                        data = resp.content
-                except httpx.HTTPError:
+                    client = self._client or httpx.AsyncClient(timeout=180, follow_redirects=False)
+                    owns_client = self._client is None
+                    try:
+                        data, _mime, _final = await net.stream_download(
+                            client,
+                            output.url,
+                            max_bytes=config.MAX_ASSET_BYTES,
+                            timeout=180.0,
+                            allow_private=allow_private,
+                            error_cls=ProviderError,
+                            label="生成结果",
+                        )
+                    finally:
+                        if owns_client:
+                            await client.aclose()
+                except ProviderError as exc:
+                    download_errors.append(exc.message)
                     continue
             if not data:
                 continue
@@ -581,110 +669,126 @@ class JobRunner:
                     record["duration_ms"] = int(seconds * 1000)
             asset_id = db.new_id()
             asset_root = root_id or asset_id
-            asset_version = (next_version + index) if root_id else 1
             asset_project_id = request.get("project_id") or None
             asset_folder_id = request.get("folder_id") or None
             created_at = db.now()
-            with db.connect() as conn:
-                if not asset_project_id and parent_id:
-                    parent_row = db.one(
-                        conn, "SELECT project_id, folder_id FROM assets WHERE id = ?", (parent_id,)
-                    )
-                    if parent_row:
-                        asset_project_id = parent_row.get("project_id")
-                        asset_folder_id = parent_row.get("folder_id")
-                conn.execute(
-                    """
-                    INSERT INTO assets
-                      (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
-                       job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
-                       parent_id, root_id, tool, version, project_id, folder_id, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        asset_id,
-                        kind,
-                        record["path"],
-                        record.get("thumb_path"),
-                        record.get("thumb_path") if kind == "video" else None,
-                        record.get("width"),
-                        record.get("height"),
-                        record.get("duration_ms"),
-                        record.get("bytes"),
-                        job_id,
-                        request.get("prompt", ""),
-                        request.get("negative", ""),
-                        request.get("model_id"),
-                        request.get("model_name", ""),
-                        target.channel_name,
-                        db.dumps(request.get("params", {})),
-                        db.dumps(
-                            {
-                                "ratio": request.get("params", {}).get("aspect_ratio"),
-                                "refs": len(refs_snapshot),
-                                "refs_snapshot": refs_snapshot,
-                                "channel": target.channel_name,
-                                "upstream_model": target.upstream_model,
-                                "tool": request.get("tool", ""),
-                                "options": request.get("options", {}),
-                                "source_asset_id": source_id,
-                            }
-                        ),
-                        parent_id,
-                        asset_root,
-                        request.get("tool", ""),
-                        asset_version,
-                        asset_project_id,
-                        asset_folder_id,
-                        created_at,
-                    ),
-                )
-                if asset_project_id:
-                    conn.execute(
-                        "UPDATE projects SET updated_at = ? WHERE id = ?",
-                        (created_at, asset_project_id),
-                    )
-                shot_id = request.get("shot_id")
-                if shot_id:
-                    shot_row = db.one(
-                        conn, "SELECT id, hero_asset_id FROM storyboard_shots WHERE id = ?", (shot_id,)
-                    )
-                    if shot_row:
-                        role = "video" if kind == "video" else "keyframe"
-                        conn.execute(
-                            """
-                            INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
-                            VALUES (?, ?, ?, ?)
-                            ON CONFLICT(shot_id, asset_id) DO UPDATE SET role = excluded.role
-                            """,
-                            (shot_id, asset_id, role, created_at),
+            try:
+                with db.connect() as conn:
+                    if root_id:
+                        conn.execute("BEGIN IMMEDIATE")
+                        existing_max = int(
+                            db.scalar(
+                                conn,
+                                "SELECT COALESCE(MAX(version), 0) FROM assets WHERE root_id = ?",
+                                (root_id,),
+                            )
+                            or 0
                         )
-                        if not shot_row.get("hero_asset_id") or kind == "video":
+                        asset_version = max(existing_max, source_base_version) + 1
+                    else:
+                        asset_version = 1
+                    if not asset_project_id and parent_id:
+                        parent_row = db.one(
+                            conn, "SELECT project_id, folder_id FROM assets WHERE id = ?", (parent_id,)
+                        )
+                        if parent_row:
+                            asset_project_id = parent_row.get("project_id")
+                            asset_folder_id = parent_row.get("folder_id")
+                    conn.execute(
+                        """
+                        INSERT INTO assets
+                          (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
+                           job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
+                           parent_id, root_id, tool, version, project_id, folder_id, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            asset_id,
+                            kind,
+                            record["path"],
+                            record.get("thumb_path"),
+                            record.get("thumb_path") if kind == "video" else None,
+                            record.get("width"),
+                            record.get("height"),
+                            record.get("duration_ms"),
+                            record.get("bytes"),
+                            job_id,
+                            request.get("prompt", ""),
+                            request.get("negative", ""),
+                            request.get("model_id"),
+                            request.get("model_name", ""),
+                            target.channel_name,
+                            db.dumps(request.get("params", {})),
+                            db.dumps(
+                                {
+                                    "ratio": request.get("params", {}).get("aspect_ratio"),
+                                    "refs": len(refs_snapshot),
+                                    "refs_snapshot": refs_snapshot,
+                                    "channel": target.channel_name,
+                                    "upstream_model": target.upstream_model,
+                                    "tool": request.get("tool", ""),
+                                    "options": request.get("options", {}),
+                                    "source_asset_id": source_id,
+                                }
+                            ),
+                            parent_id,
+                            asset_root,
+                            request.get("tool", ""),
+                            asset_version,
+                            asset_project_id,
+                            asset_folder_id,
+                            created_at,
+                        ),
+                    )
+                    if asset_project_id:
+                        conn.execute(
+                            "UPDATE projects SET updated_at = ? WHERE id = ?",
+                            (created_at, asset_project_id),
+                        )
+                    shot_id = request.get("shot_id")
+                    if shot_id:
+                        shot_row = db.one(
+                            conn, "SELECT id, hero_asset_id FROM storyboard_shots WHERE id = ?", (shot_id,)
+                        )
+                        if shot_row:
+                            role = "video" if kind == "video" else "keyframe"
                             conn.execute(
-                                "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
-                                (asset_id, created_at, shot_id),
+                                """
+                                INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
+                                VALUES (?, ?, ?, ?)
+                                ON CONFLICT(shot_id, asset_id) DO UPDATE SET role = excluded.role
+                                """,
+                                (shot_id, asset_id, role, created_at),
                             )
-                canvas_id = request.get("canvas_id")
-                canvas_node_id = request.get("canvas_node_id")
-                if canvas_id and canvas_node_id:
-                    c_row = db.one(conn, "SELECT nodes FROM canvases WHERE id = ?", (canvas_id,))
-                    if c_row:
-                        c_nodes = db.loads(c_row.get("nodes"), [])
-                        changed = False
-                        for node in c_nodes:
-                            if isinstance(node, dict) and node.get("id") == canvas_node_id:
-                                nd = dict(node.get("data") or {})
-                                nd["output_asset_id"] = asset_id
-                                node["data"] = nd
-                                changed = True
-                                break
-                        if changed:
-                            conn.execute(
-                                "UPDATE canvases SET nodes = ?, updated_at = ? WHERE id = ?",
-                                (db.dumps(c_nodes), created_at, canvas_id),
-                            )
-                if refs_snapshot:
-                    lineage.record_refs(conn, asset_id, refs_snapshot, created_at=created_at)
+                            if not shot_row.get("hero_asset_id") or kind == "video":
+                                conn.execute(
+                                    "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
+                                    (asset_id, created_at, shot_id),
+                                )
+                    canvas_id = request.get("canvas_id")
+                    canvas_node_id = request.get("canvas_node_id")
+                    if canvas_id and canvas_node_id:
+                        c_row = db.one(conn, "SELECT nodes FROM canvases WHERE id = ?", (canvas_id,))
+                        if c_row:
+                            c_nodes = db.loads(c_row.get("nodes"), [])
+                            changed = False
+                            for node in c_nodes:
+                                if isinstance(node, dict) and node.get("id") == canvas_node_id:
+                                    nd = dict(node.get("data") or {})
+                                    nd["output_asset_id"] = asset_id
+                                    node["data"] = nd
+                                    changed = True
+                                    break
+                            if changed:
+                                conn.execute(
+                                    "UPDATE canvases SET nodes = ?, updated_at = ? WHERE id = ?",
+                                    (db.dumps(c_nodes), created_at, canvas_id),
+                                )
+                    if refs_snapshot:
+                        lineage.record_refs(conn, asset_id, refs_snapshot, created_at=created_at)
+            except Exception:
+                storage.delete_files(record.get("path"), record.get("thumb_path"))
+                raise
             assets.append(asset_id)
 
         req = router.build_request(
@@ -692,12 +796,14 @@ class JobRunner:
             prompt=request.get("prompt", ""),
             negative=request.get("negative", ""),
             refs=[],
-            count=int(request.get("count", 1)),
+            count=len(assets) if assets else int(request.get("count", 1)),
             params=request.get("params", {}),
         )
         amount = router.quote_price(target.price, req) or 0.0
         currency = str(target.price.get("currency", "CNY"))
         with db.connect() as conn:
+            if download_errors:
+                _attempt(conn, job_id, {"phase": "download_error", "errors": download_errors[:5]})
             if assets:
                 _set(
                     conn,
@@ -713,12 +819,13 @@ class JobRunner:
                 )
                 _attempt(conn, job_id, {"phase": "succeeded", "assets": len(assets)})
             else:
+                reason = download_errors[0] if download_errors else "没有可保存的生成结果"
                 _set(
                     conn,
                     job_id,
                     status="failed",
                     stage="失败",
-                    error="没有可保存的生成结果",
+                    error=reason,
                     finished_at=db.now(),
                 )
 
@@ -733,39 +840,43 @@ class JobRunner:
             _set(conn, job_id, **fields)
 
     async def retry(self, job_id: str) -> None:
+        if job_id in self._running:
+            raise ValueError("任务正在运行中，无法重试")
         with db.connect() as conn:
-            job = db.one(conn, "SELECT * FROM jobs WHERE id = ?", (job_id,))
-            if not job:
-                raise KeyError(job_id)
-            _set(
-                conn,
-                job_id,
-                status="queued",
-                stage="重新排队",
-                progress=0,
-                error=None,
-                canceled=0,
-                upstream_job_id=None,
-                started_at=None,
-                finished_at=None,
-            )
+            updated = conn.execute(
+                """
+                UPDATE jobs
+                SET status='queued', stage='重新排队', progress=0, error=NULL,
+                    canceled=0, upstream_job_id=NULL, started_at=NULL, finished_at=NULL
+                WHERE id = ? AND status IN ('failed', 'canceled', 'uncertain')
+                """,
+                (job_id,),
+            ).rowcount
+            if not updated:
+                row = db.one(conn, "SELECT id FROM jobs WHERE id = ?", (job_id,))
+                if not row:
+                    raise KeyError(job_id)
+                raise ValueError("当前任务状态不允许重试")
             _attempt(conn, job_id, {"phase": "requeued", "message": "手动重试"})
 
     async def resume(self, job_id: str) -> None:
         """Resume polling an uncertain job without re-submitting upstream."""
+        if job_id in self._running:
+            raise ValueError("任务正在运行中，无需恢复")
         with db.connect() as conn:
-            job = db.one(conn, "SELECT * FROM jobs WHERE id = ?", (job_id,))
-            if not job:
-                raise KeyError(job_id)
-            _set(
-                conn,
-                job_id,
-                status="queued",
-                stage="恢复轮询",
-                error=None,
-                canceled=0,
-                finished_at=None,
-            )
+            updated = conn.execute(
+                """
+                UPDATE jobs
+                SET status='queued', stage='恢复轮询', error=NULL, canceled=0, finished_at=NULL
+                WHERE id = ? AND status = 'uncertain' AND upstream_job_id IS NOT NULL
+                """,
+                (job_id,),
+            ).rowcount
+            if not updated:
+                row = db.one(conn, "SELECT id FROM jobs WHERE id = ?", (job_id,))
+                if not row:
+                    raise KeyError(job_id)
+                raise ValueError("当前任务状态不允许恢复轮询")
             _attempt(conn, job_id, {"phase": "resumed", "message": "手动恢复查询"})
 
 

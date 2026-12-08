@@ -60,11 +60,31 @@ class OpenAIImagesAdapter(Adapter):
         "以及绝大多数中转/聚合站；支持 b64_json 与 url 两种返回。"
     )
 
-    def _response_format(self, ctx: ProviderContext) -> str:
+    def _response_format(self, ctx: ProviderContext) -> str | None:
         # Relays frequently implement only one of the two formats; default to
         # "url" because that is what most aggregation gateways accept.
-        value = str(ctx.overrides.get("response_format") or "url").lower()
+        # Official OpenAI gpt-image-1 rejects response_format, so allow omitting it via overrides.
+        raw = ctx.overrides.get("response_format")
+        if raw is None:
+            raw = ctx.request.params.get("response_format")
+        if raw is False or str(raw or "").lower() in ("omit", "none"):
+            return None
+        value = str(raw or "url").lower()
         return value if value in ("url", "b64_json") else "url"
+
+    def _resolve_size(self, ctx: ProviderContext) -> str:
+        req = ctx.request
+        params = req.params
+        if params.get("size"):
+            return str(params["size"])
+        if req.mask:
+            return ""
+        aspect = str(params.get("aspect_ratio") or "1:1")
+        resolution = str(params.get("resolution") or "1K")
+        size_map = ctx.overrides.get("size_map")
+        if isinstance(size_map, dict) and aspect in size_map:
+            return str(size_map[aspect])
+        return image_size(aspect, resolution)
 
     def validate(self, req: GenRequest) -> None:
         super().validate(req)
@@ -83,12 +103,7 @@ class OpenAIImagesAdapter(Adapter):
         params = req.params
         headers = {"Authorization": f"Bearer {ctx.api_key}", **ctx.headers}
         response_format = self._response_format(ctx)
-        size = params.get("size") or (
-            "" if req.mask else image_size(
-                str(params.get("aspect_ratio") or "1:1"),
-                str(params.get("resolution") or "1K"),
-            )
-        )
+        size = self._resolve_size(ctx)
         quality = params.get("quality") or ""
 
         if req.refs or req.mask:
@@ -113,7 +128,8 @@ class OpenAIImagesAdapter(Adapter):
                 form["seed"] = str(params["seed"])
             if req.count > 1:
                 form["n"] = str(req.count)
-            form["response_format"] = response_format
+            if response_format:
+                form["response_format"] = response_format
             resp = await ctx.client.post(
                 ctx.url("/images/edits"),
                 headers=headers,
@@ -122,12 +138,13 @@ class OpenAIImagesAdapter(Adapter):
                 timeout=ctx.timeout,
             )
         else:
-            body = {
+            body: dict[str, object] = {
                 "model": req.model,
                 "prompt": req.prompt,
                 "n": req.count,
-                "response_format": response_format,
             }
+            if response_format:
+                body["response_format"] = response_format
             if req.negative:
                 body["negative_prompt"] = req.negative
             if size:
@@ -162,6 +179,8 @@ class OpenAIImagesAdapter(Adapter):
                 f"图片服务没有返回可用结果{('：' + str(reason)) if reason else ''}",
                 kind="upstream",
             )
+        if req.count and req.count >= 1 and len(outputs) > req.count:
+            outputs = outputs[: req.count]
         for output in outputs:
             if output.url and not output.data:
                 try:
@@ -172,9 +191,4 @@ class OpenAIImagesAdapter(Adapter):
                     # Keep the URL: the worker downloads it after the job is accepted,
                     # so a CDN hiccup never triggers a second paid generation.
                     pass
-        final_outputs = (
-            outputs[: req.count]
-            if (req.count and req.count > 1 and len(outputs) > req.count)
-            else outputs
-        )
-        return SubmitResult(outputs=final_outputs)
+        return SubmitResult(outputs=outputs)

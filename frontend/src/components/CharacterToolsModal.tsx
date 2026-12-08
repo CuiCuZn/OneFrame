@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Loader2, UserRound } from "lucide-react";
 import { api, ApiError } from "../lib/api";
+import { useJobPoller } from "../lib/hooks";
 import { useStore } from "../lib/store";
 import type { Asset, Job, JobAsset } from "../lib/types";
 import { Badge, Button, Modal, Segmented } from "./ui";
@@ -89,22 +90,7 @@ export default function CharacterToolsModal({
     );
   }, [open, candidates]);
 
-  useEffect(() => {
-    if (!job || !["queued", "submitting", "running"].includes(job.status)) return;
-    let alive = true;
-    const timer = window.setInterval(async () => {
-      try {
-        const next = await api.jobs.get(job.id);
-        if (alive) setJob(next);
-      } catch {
-        /* keep polling */
-      }
-    }, 1200);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [job]);
+  useJobPoller(job, open, api.jobs.get, setJob, 1200);
 
   const sheetSpec = SHEETS.find((item) => item.id === preset) ?? SHEETS[0];
 

@@ -94,7 +94,7 @@
 .btn-danger {
   background: rgba(255, 111, 111, 0.1);
   border-color: rgba(255, 111, 111, 0.28);
-  color: #ffb1b1;
+  color: var(--danger-text);
 }
 
 .btn-danger:hover:not(:disabled) {

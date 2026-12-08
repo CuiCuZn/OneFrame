@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -47,20 +48,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="OneFrame", version=config.APP_VERSION, lifespan=lifespan)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def _check_access_sync(request: Request):
+    with db.connect() as conn:
+        return auth_core.check_access(conn, request)
 
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     if request.url.path.startswith("/api/"):
-        with db.connect() as conn:
-            user, status_code, code, detail = auth_core.check_access(conn, request)
+        user, status_code, code, detail = await asyncio.to_thread(_check_access_sync, request)
         request.state.user = user
         if status_code is not None:
             return JSONResponse(
@@ -68,6 +64,17 @@ async def auth_middleware(request: Request, call_next):
                 content={"detail": detail, "code": code},
             )
     return await call_next(request)
+
+
+# Register CORSMiddleware *after* auth_middleware so it wraps auth_middleware
+# (Starlette middlewares execute LIFO) and attaches CORS headers to 401/403 too.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.exception_handler(AppError)

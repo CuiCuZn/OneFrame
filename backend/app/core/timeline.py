@@ -29,6 +29,11 @@ def normalize_tracks(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         for c in t.get("clips") or []:
             if not isinstance(c, dict):
                 continue
+            raw_vol = 1.0 if c.get("volume") is None else c.get("volume")
+            try:
+                vol_val = max(0.0, min(2.0, float(raw_vol)))
+            except (TypeError, ValueError):
+                vol_val = 1.0
             clips.append(
                 {
                     "id": str(c.get("id") or db.new_id()[:10]),
@@ -38,7 +43,7 @@ def normalize_tracks(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
                     "start_ms": max(0, int(c.get("start_ms") or 0)),
                     "duration_ms": max(100, int(c.get("duration_ms") or 4000)),
                     "trim_start_ms": max(0, int(c.get("trim_start_ms") or 0)),
-                    "volume": max(0.0, min(2.0, float(c.get("volume", 1.0)))),
+                    "volume": vol_val,
                     "text": str(c.get("text") or ""),
                 }
             )
@@ -181,6 +186,7 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
         )
         segment_paths: list[Path] = []
         total_sec = 0.0
+        cursor_ms = 0
 
         for idx, clip in enumerate(video_clips):
             asset_id = clip.get("asset_id")
@@ -192,7 +198,27 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
             src_path = storage.resolve_media(asset["path"])
             if not src_path:
                 raise ValueError(f"画面片段 #{idx + 1} 对应的本地文件已丢失")
-            dur_sec = max(0.2, int(clip["duration_ms"]) / 1000.0)
+            if asset["kind"] not in ("image", "video"):
+                continue
+
+            # Preserve timeline start_ms gaps with black filler so V1 stays in sync with A1/S1.
+            clip_start_ms = max(0, int(clip.get("start_ms") or 0))
+            if clip_start_ms > cursor_ms + 50:
+                gap_sec = (clip_start_ms - cursor_ms) / 1000.0
+                gap_out = workdir / f"gap_{idx:04d}.mp4"
+                gap_cmd = [
+                    ffmpeg, "-y", "-f", "lavfi",
+                    "-i", f"color=c=black:s={width}x{height}:r={fps}:d={gap_sec:.3f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                    "-pix_fmt", "yuv420p", "-an", str(gap_out),
+                ]
+                storage._run_media(gap_cmd, max(60.0, gap_sec * 3), f"填充画面间隙 {idx + 1}")
+                segment_paths.append(gap_out)
+                total_sec += gap_sec
+                cursor_ms = clip_start_ms
+
+            dur_ms = max(200, int(clip["duration_ms"]))
+            dur_sec = dur_ms / 1000.0
             trim_sec = max(0.0, int(clip.get("trim_start_ms") or 0) / 1000.0)
             seg_out = workdir / f"seg_{idx:04d}.mp4"
 
@@ -204,7 +230,7 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
                     "-an", str(seg_out),
                 ]
-            elif asset["kind"] == "video":
+            else:
                 cmd = [
                     ffmpeg, "-y", "-ss", f"{trim_sec:.3f}", "-i", str(src_path),
                     "-t", f"{dur_sec:.3f}",
@@ -212,18 +238,17 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
                     "-an", str(seg_out),
                 ]
-            else:
-                continue
             storage._run_media(cmd, max(60.0, dur_sec * 4), f"渲染画面片段 {idx + 1}")
             segment_paths.append(seg_out)
             total_sec += dur_sec
+            cursor_ms = max(cursor_ms, clip_start_ms) + dur_ms
 
         if not segment_paths:
             raise ValueError("画面轨没有有效的图像或视频片段")
 
         concat_txt = workdir / "concat.txt"
         concat_txt.write_text(
-            "\n".join(f"file '{p.as_posix()}'" for p in segment_paths),
+            "\n".join(f"file '{p.name}'" for p in segment_paths),
             encoding="utf-8",
         )
         video_only = workdir / "video_only.mp4"
@@ -236,7 +261,7 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
             "拼接画面轨",
         )
 
-        # Optional audio mixing
+        # Optional audio mixing (skip silent videos that lack an audio stream)
         valid_audio: list[tuple[Path, dict[str, Any]]] = []
         for clip in audio_clips:
             aid = clip.get("asset_id")
@@ -246,8 +271,11 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
             if not row or row["kind"] not in ("audio", "video"):
                 continue
             path = storage.resolve_media(row["path"])
-            if path:
-                valid_audio.append((path, clip))
+            if not path:
+                continue
+            if row["kind"] == "video" and not storage.probe_audio(path).get("has_audio"):
+                continue
+            valid_audio.append((path, clip))
 
         final_mp4 = workdir / "final.mp4"
         if valid_audio:
@@ -263,24 +291,26 @@ def render_timeline(conn: sqlite3.Connection, timeline: dict[str, Any]) -> tuple
                 tag = f"a{a_idx}"
                 filter_parts.append(
                     f"[{a_idx}:a]atrim=start={trim_s:.3f}:duration={dur_s:.3f},asetpts=PTS-STARTPTS,"
-                    f"volume={vol:.2f},adelay={delay_ms}|{delay_ms}[{tag}]"
+                    f"volume={vol:.2f},adelay={delay_ms}:all=1[{tag}]"
                 )
                 mix_inputs.append(f"[{tag}]")
             if len(mix_inputs) == 1:
-                filter_graph = ";".join(filter_parts)
-                audio_map = mix_inputs[0]
+                filter_graph = (
+                    ";".join(filter_parts)
+                    + f";{mix_inputs[0]}apad=whole_dur={total_sec:.3f}[aout]"
+                )
             else:
                 filter_graph = (
                     ";".join(filter_parts)
-                    + f";{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0[amixed]"
+                    + f";{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:normalize=0,"
+                    + f"apad=whole_dur={total_sec:.3f}[aout]"
                 )
-                audio_map = "[amixed]"
             cmd.extend(
                 [
                     "-filter_complex", filter_graph,
-                    "-map", "0:v:0", "-map", audio_map,
+                    "-map", "0:v:0", "-map", "[aout]",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                    "-shortest", "-movflags", "+faststart", str(final_mp4),
+                    "-t", f"{total_sec:.3f}", "-movflags", "+faststart", str(final_mp4),
                 ]
             )
             storage._run_media(cmd, max(90.0, total_sec * 3), "混音与合成导出")

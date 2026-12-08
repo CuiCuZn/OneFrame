@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   Brush,
@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
-import { formatDurationMs, formatRelative } from "../lib/hooks";
+import { formatDurationMs, formatRelative, useEsc } from "../lib/hooks";
 import type { Asset, AssetLineage, SubtitleTrack } from "../lib/types";
 import AudioSubtitleModal from "../components/AudioSubtitleModal";
 import CompareModal, { type CompareSource } from "../components/CompareModal";
@@ -111,8 +111,12 @@ export default function Gallery() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  const loadReqRef = useRef(0);
+  useEsc(() => setDetail(null), Boolean(detail));
+
   const load = useCallback(
     async (nextOffset = 0) => {
+      const reqId = ++loadReqRef.current;
       setLoading(true);
       try {
         const data = await api.assets.list({
@@ -125,13 +129,16 @@ export default function Gallery() {
           limit: 32,
           offset: nextOffset,
         });
+        if (reqId !== loadReqRef.current) return;
         setItems((current) => (nextOffset === 0 ? data.items : [...current, ...data.items]));
         setTotal(data.total);
         setOffset(nextOffset);
       } catch (error) {
-        toast(error instanceof ApiError ? error.message : "读取失败", "error");
+        if (reqId === loadReqRef.current) {
+          toast(error instanceof ApiError ? error.message : "读取失败", "error");
+        }
       } finally {
-        setLoading(false);
+        if (reqId === loadReqRef.current) setLoading(false);
       }
     },
     [kind, debouncedQuery, favorite, adoptedOnly, lockedOnly, projectFilter, toast],
@@ -162,9 +169,13 @@ export default function Gallery() {
 
   const toggleFavorite = async (asset: Asset) => {
     const next = !asset.favorite;
-    await api.assets.patch(asset.id, { favorite: next });
-    setItems((current) => current.map((row) => (row.id === asset.id ? { ...row, favorite: next } : row)));
-    if (detail?.id === asset.id) setDetail({ ...detail, favorite: next });
+    try {
+      await api.assets.patch(asset.id, { favorite: next });
+      setItems((current) => current.map((row) => (row.id === asset.id ? { ...row, favorite: next } : row)));
+      if (detail?.id === asset.id) setDetail({ ...detail, favorite: next });
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "操作失败", "error");
+    }
   };
 
   const toggleAdopt = async (asset: Asset, addToLibrary = false) => {
@@ -276,10 +287,15 @@ export default function Gallery() {
         ? `\n注意：仍有 ${usedCount} 件作品引用了它${childCount > 0 ? `、${childCount} 件派生作品来自它` : ""}，删除后那些作品的来源预览会显示为已移除。`
         : "";
     if (!window.confirm(`删除这张作品与本地文件？此操作不可撤销。${impact}`)) return;
-    await api.assets.remove(asset.id);
-    setItems((current) => current.filter((row) => row.id !== asset.id));
-    setDetail(null);
-    toast("已删除");
+    try {
+      await api.assets.remove(asset.id);
+      setItems((current) => current.filter((row) => row.id !== asset.id));
+      setTotal((current) => Math.max(0, current - 1));
+      setDetail(null);
+      toast("已删除");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除失败", "error");
+    }
   };
 
   const reuse = async (asset: Asset, asReference: boolean) => {

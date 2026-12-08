@@ -33,18 +33,31 @@ export default function PromptLibraryDrawer({
   const [newCategory, setNewCategory] = useState<PromptItem["category"]>("custom");
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    try {
-      const data = await api.prompts.list({ category, q: query });
-      setItems(data.items);
-    } catch (error) {
-      toast(error instanceof ApiError ? error.message : "提示词读取失败", "error");
-    }
-  }, [category, query, toast]);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 200);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const data = await api.prompts.list({ category, q: debouncedQuery }, signal);
+        setItems(data.items);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        toast(error instanceof ApiError ? error.message : "提示词读取失败", "error");
+      }
+    },
+    [category, debouncedQuery, toast],
+  );
 
   useEffect(() => {
     if (!open) return;
-    void load();
+    const ctrl = new AbortController();
+    void load(ctrl.signal);
+    return () => ctrl.abort();
   }, [open, load]);
 
   useEffect(() => {

@@ -418,13 +418,21 @@ export default function Studio({ onGoModels }: Props) {
       if (allowed.resolution?.length) result.resolution = videoResolution;
       if (allowed.aspect_ratio?.length) result.aspect_ratio = aspect;
     }
-    if (showSeed && seed.trim()) result.seed = Number(seed.trim()) || seed.trim();
+    if (showSeed && seed.trim()) {
+      const parsedSeed = Number(seed.trim());
+      result.seed = Number.isFinite(parsedSeed) ? parsedSeed : seed.trim();
+    }
     return result;
   }, [model, aspect, resolution, duration, videoResolution, seed, showSeed]);
 
   const addRef = (ref: RefSlot) => {
     setRefs((current) =>
-      [...current.filter((item) => item.role !== ref.role || ref.role === "reference"), ref].slice(-6),
+      [
+        ...current.filter(
+          (item) => item.key !== ref.key && (item.role !== ref.role || ref.role === "reference"),
+        ),
+        ref,
+      ].slice(-6),
     );
   };
 
@@ -448,7 +456,10 @@ export default function Studio({ onGoModels }: Props) {
           thumb: asset.thumb_url,
           asset_id: asset.id,
         }));
-        setRefs((current) => [...current, ...added].slice(-6));
+        setRefs((current) => {
+          const addedKeys = new Set(added.map((a) => a.key));
+          return [...current.filter((item) => !addedKeys.has(item.key)), ...added].slice(-6);
+        });
         toast(`已上传 ${added.length} 张参考图`, "success");
       } catch (error) {
         toast(error instanceof ApiError ? error.message : "上传失败", "error");
@@ -459,11 +470,14 @@ export default function Studio({ onGoModels }: Props) {
 
   const uploadRefs = (files: FileList | null) => {
     if (!files?.length) return;
-    void uploadFiles(Array.from(files).slice(0, 4));
+    const picked = Array.from(files).slice(0, 4);
+    if (fileInput.current) fileInput.current.value = "";
+    void uploadFiles(picked);
   };
 
   useEffect(() => {
     const handlePaste = (event: ClipboardEvent) => {
+      if (document.querySelector(".modal-backdrop")) return;
       const files = Array.from(event.clipboardData?.items ?? [])
         .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
         .map((item) => item.getAsFile())
@@ -477,11 +491,12 @@ export default function Studio({ onGoModels }: Props) {
   }, [uploadFiles]);
 
   const addAssetRef = (asset: Asset) => {
+    const key = `asset-${asset.id}`;
     setRefs((current) =>
       [
-        ...current,
+        ...current.filter((item) => item.key !== key),
         {
-          key: `asset-${asset.id}`,
+          key,
           role: "reference",
           name: asset.prompt ? asset.prompt.slice(0, 40) : "参考图",
           thumb: asset.thumb_url,
@@ -736,7 +751,18 @@ export default function Studio({ onGoModels }: Props) {
     }
   };
 
+  const compositeSources = useMemo(
+    () =>
+      refs.map((ref) => ({
+        role: ref.role,
+        label: slots.find((slot) => slot.id === ref.role)?.name ?? ref.role,
+        url: refFullUrl(ref),
+      })),
+    [refs, slots],
+  );
+
   const submit = async () => {
+    if (submitting) return;
     if (!model) {
       toast("请先在「模型与密钥」接入一个模型", "error");
       return;
@@ -1533,11 +1559,7 @@ export default function Studio({ onGoModels }: Props) {
 
       <CompositeRefModal
         open={compositeOpen}
-        sources={refs.map((ref) => ({
-          role: ref.role,
-          label: slots.find((slot) => slot.id === ref.role)?.name ?? ref.role,
-          url: refFullUrl(ref),
-        }))}
+        sources={compositeSources}
         onClose={() => setCompositeOpen(false)}
         onUse={addComposite}
       />

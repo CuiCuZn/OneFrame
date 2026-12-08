@@ -542,28 +542,24 @@ export default function AudioSubtitleModal({
                       >
                         <Play size={12} />
                       </button>
-                      <input
-                        className="input sub-time-input"
-                        value={msToSecStr(seg.start_ms)}
-                        onChange={(event) => {
-                          const ms = secStrToMs(event.target.value, seg.start_ms);
+                      <SubTimeInput
+                        valueMs={seg.start_ms}
+                        title="开始秒数"
+                        onCommit={(ms) =>
                           setSegments((current) =>
                             current.map((row, i) => (i === idx ? { ...row, start_ms: ms } : row)),
-                          );
-                        }}
-                        title="开始秒数"
+                          )
+                        }
                       />
                       <span className="faint">→</span>
-                      <input
-                        className="input sub-time-input"
-                        value={msToSecStr(seg.end_ms)}
-                        onChange={(event) => {
-                          const ms = secStrToMs(event.target.value, seg.end_ms);
+                      <SubTimeInput
+                        valueMs={seg.end_ms}
+                        title="结束秒数"
+                        onCommit={(ms) =>
                           setSegments((current) =>
                             current.map((row, i) => (i === idx ? { ...row, end_ms: ms } : row)),
-                          );
-                        }}
-                        title="结束秒数"
+                          )
+                        }
                       />
                       <input
                         className="input sub-text-input"
@@ -592,5 +588,47 @@ export default function AudioSubtitleModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+function SubTimeInput({
+  valueMs,
+  title,
+  onCommit,
+}: {
+  valueMs: number;
+  title: string;
+  onCommit: (ms: number) => void;
+}) {
+  const [draft, setDraft] = useState(msToSecStr(valueMs));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) setDraft(msToSecStr(valueMs));
+  }, [valueMs, focused]);
+
+  const commit = () => {
+    const next = secStrToMs(draft, valueMs);
+    onCommit(next);
+    setDraft(msToSecStr(next));
+  };
+
+  return (
+    <input
+      className="input sub-time-input"
+      type="text"
+      inputMode="decimal"
+      value={draft}
+      title={title}
+      onFocus={() => setFocused(true)}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+      }}
+    />
   );
 }

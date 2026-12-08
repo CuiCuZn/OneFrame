@@ -18,8 +18,15 @@ from .schemas import ImportIn, LibraryPatch
 
 router = APIRouter(prefix="/api/library", tags=["library"])
 
-IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-               ".webp": "image/webp", ".gif": "image/gif"}
+IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+}
 
 
 def _pairs(raw: list[str]) -> list[tuple[str, str]]:
@@ -215,12 +222,18 @@ def upload_reference(
         if not mime.startswith("image/"):
             raise Conflict(f"{upload_file.filename or '上传文件'} 不是支持的图片格式")
         record = storage.save_upload(upload_file.filename or "reference", data, mime)
+        image_abs = str((config.DATA_DIR / record["path"]).resolve())
+        thumb_abs = (
+            str((config.DATA_DIR / record["thumb_path"]).resolve())
+            if record.get("thumb_path")
+            else None
+        )
         item_id = library.add_uploaded(
             conn,
             kind=kind,
             filename=upload_file.filename or "上传素材",
-            image_path=record["path"],
-            thumb_path=record.get("thumb_path"),
+            image_path=image_abs,
+            thumb_path=thumb_abs,
             width=record.get("width"),
             height=record.get("height"),
         )

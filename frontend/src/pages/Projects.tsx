@@ -28,7 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
-import { formatDurationMs, formatRelative } from "../lib/hooks";
+import { formatDurationMs, formatRelative, useEsc } from "../lib/hooks";
 import { useStore } from "../lib/store";
 import type { Asset, Project, ProjectFolder } from "../lib/types";
 import AudioSubtitleModal from "../components/AudioSubtitleModal";
@@ -53,13 +53,8 @@ export default function Projects({ onGoStudio }: { onGoStudio: () => void }) {
   const [projectModal, setProjectModal] = useState<{ open: boolean; project?: Project }>({ open: false });
 
   const loadList = useCallback(async () => {
-    try {
-      const data = await api.projects.list({ include_folders: true });
-      setUnassignedCount(data.unassigned_assets);
-      await refreshProjects();
-    } catch {
-      /* ignore */
-    }
+    const data = await refreshProjects();
+    if (data) setUnassignedCount(data.unassigned_assets);
   }, [refreshProjects]);
 
   useEffect(() => {
@@ -311,32 +306,45 @@ function ProjectWorkspace({
     }
   }, [project.id]);
 
-  const loadAssets = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await api.assets.list({
-        project_id: project.id,
-        folder_id: folderFilter || undefined,
-        kind: kind || undefined,
-        adopted: adoptedOnly ? true : undefined,
-        limit: 80,
-        offset: 0,
-      });
-      setItems(data.items);
-      setTotal(data.total);
-    } catch (error) {
-      toast(error instanceof ApiError ? error.message : "读取项目作品失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [project.id, folderFilter, kind, adoptedOnly, toast]);
+  const assetReqRef = useRef(0);
+  const [offset, setOffset] = useState(0);
+
+  useEsc(() => setDetail(null), Boolean(detail));
+
+  const loadAssets = useCallback(
+    async (nextOffset = 0) => {
+      const reqId = ++assetReqRef.current;
+      setLoading(true);
+      try {
+        const data = await api.assets.list({
+          project_id: project.id,
+          folder_id: folderFilter || undefined,
+          kind: kind || undefined,
+          adopted: adoptedOnly ? true : undefined,
+          limit: 60,
+          offset: nextOffset,
+        });
+        if (reqId !== assetReqRef.current) return;
+        setItems((current) => (nextOffset === 0 ? data.items : [...current, ...data.items]));
+        setTotal(data.total);
+        setOffset(nextOffset);
+      } catch (error) {
+        if (reqId === assetReqRef.current) {
+          toast(error instanceof ApiError ? error.message : "读取项目作品失败", "error");
+        }
+      } finally {
+        if (reqId === assetReqRef.current) setLoading(false);
+      }
+    },
+    [project.id, folderFilter, kind, adoptedOnly, toast],
+  );
 
   useEffect(() => {
     void loadDetail();
   }, [loadDetail]);
 
   useEffect(() => {
-    void loadAssets();
+    void loadAssets(0);
   }, [loadAssets]);
 
   const createFolder = async () => {
@@ -691,7 +699,7 @@ function ProjectWorkspace({
             </div>
           )}
 
-          {loading ? (
+          {loading && items.length === 0 ? (
             <div className="loading-row">
               <Loader2 size={16} className="spin" /> 正在读取项目作品…
             </div>
@@ -709,7 +717,8 @@ function ProjectWorkspace({
               />
             </div>
           ) : (
-            <div className="gallery-grid">
+            <>
+              <div className="gallery-grid">
               {items.map((asset) => {
                 const picked = selectedIds.includes(asset.id);
                 const folderName = folders.find((f) => f.id === asset.folder_id)?.name;
@@ -768,6 +777,14 @@ function ProjectWorkspace({
                 );
               })}
             </div>
+            {items.length < total && (
+              <div style={{ display: "flex", justifyContent: "center", marginTop: 18 }}>
+                <Button variant="soft" loading={loading} onClick={() => void loadAssets(offset + 60)}>
+                  加载更多（{items.length}/{total}）
+                </Button>
+              </div>
+            )}
+            </>
           )}
         </section>
       </div>

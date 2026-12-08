@@ -7,7 +7,7 @@ import binascii
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from .. import config, db
 from ..core import prompt as prompt_engine
@@ -198,8 +198,8 @@ def generate(data: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)):
 @router.get("/estimate")
 def estimate(
     model_id: str,
-    count: int = 1,
-    duration: float = 0,
+    count: int = Query(default=1, ge=1, le=16),
+    duration: float = Query(default=0, ge=0, le=3600, allow_inf_nan=False),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     model = routing.load_model(conn, model_id)

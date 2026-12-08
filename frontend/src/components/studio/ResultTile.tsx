@@ -40,7 +40,14 @@ export default function ResultTile({
           >
             <Download size={14} />
           </a>
-          <button className="tile-action" title="查看" onClick={onOpen}>
+          <button
+            className="tile-action"
+            title="查看"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpen();
+            }}
+          >
             <Expand size={14} />
           </button>
         </div>

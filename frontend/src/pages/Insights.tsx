@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
   CircleDollarSign,
@@ -13,18 +13,30 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { formatBytes, money } from "../lib/hooks";
 import type { Stats } from "../lib/types";
-import { Badge, PageHead } from "../components/ui";
+import { Badge, Button, PageHead } from "../components/ui";
 
 export default function Insights() {
   const { toast } = useStore();
   const [stats, setStats] = useState<Stats | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setFailed(false);
     api
       .stats()
-      .then(setStats)
-      .catch(() => toast("统计读取失败", "error"));
+      .then((data) => {
+        setStats(data);
+        setFailed(false);
+      })
+      .catch(() => {
+        setFailed(true);
+        toast("统计读取失败", "error");
+      });
   }, [toast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const maxJobs = useMemo(
     () => Math.max(1, ...(stats?.series.map((row) => row.jobs) ?? [1])),
@@ -32,6 +44,17 @@ export default function Insights() {
   );
 
   if (!stats) {
+    if (failed) {
+      return (
+        <div className="empty-state">
+          <h3>统计数据加载失败</h3>
+          <p className="muted">请确认本地服务正常运行后重试。</p>
+          <Button variant="primary" onClick={load}>
+            重试加载
+          </Button>
+        </div>
+      );
+    }
     return (
       <div className="loading-row">
         <Loader2 size={16} className="spin" /> 正在统计…

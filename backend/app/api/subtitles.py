@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sqlite3
 import tempfile
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 
 from .. import config, crypto, db
-from ..core import router as routing
+from ..core import net, router as routing
 from ..core import storage, subtitles as sub_engine
 from ..errors import Conflict, NotFound
 from .deps import get_conn
@@ -76,7 +77,9 @@ def create_subtitle(
     data: SubtitleIn,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _media_asset_or_404(conn, asset_id)
+    asset = _media_asset_or_404(conn, asset_id)
+    if asset.get("locked"):
+        raise Conflict("该素材已锁定，禁止新增或修改字幕")
     if data.raw_text is not None:
         segments = sub_engine.parse_subtitle_text(data.raw_text)
         if not segments:
@@ -115,7 +118,9 @@ def update_subtitle(
     data: SubtitleUpdateIn,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _media_asset_or_404(conn, asset_id)
+    asset = _media_asset_or_404(conn, asset_id)
+    if asset.get("locked"):
+        raise Conflict("该素材已锁定，禁止修改字幕")
     row = _subtitle_or_404(conn, asset_id, subtitle_id)
     language = (data.language if data.language is not None else row["language"]).strip() or "zh"
     label = (data.label if data.label is not None else row["label"]).strip() or "默认字幕"
@@ -141,7 +146,9 @@ def delete_subtitle(
     subtitle_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _media_asset_or_404(conn, asset_id)
+    asset = _media_asset_or_404(conn, asset_id)
+    if asset.get("locked"):
+        raise Conflict("该素材已锁定，禁止删除字幕")
     _subtitle_or_404(conn, asset_id, subtitle_id)
     conn.execute(
         "DELETE FROM asset_subtitles WHERE id = ? AND asset_id = ?",
@@ -218,7 +225,12 @@ async def _call_transcription_api(
     language: str,
     duration_ms: int,
 ) -> list[dict[str, Any]]:
-    url = f"{base_url.rstrip('/')}/audio/transcriptions"
+    url = await net.validate_url_async(
+        f"{base_url.rstrip('/')}/audio/transcriptions",
+        allow_private=config.ALLOW_LOCAL_UPSTREAMS,
+        error_cls=Conflict,
+        label="转写服务地址",
+    )
     req_headers = {**headers, "Authorization": f"Bearer {api_key}"}
     mime = storage.AUDIO_MIMES.get(audio_path.suffix.lower(), "audio/mpeg")
     form_data: dict[str, str] = {
@@ -228,36 +240,55 @@ async def _call_transcription_api(
     if language:
         form_data["language"] = language
 
-    audio_bytes = audio_path.read_bytes()
-    async with httpx.AsyncClient(timeout=180.0, follow_redirects=True) as client:
-        resp = await client.post(
-            url,
-            headers=req_headers,
-            data=form_data,
-            files={"file": (audio_path.name, audio_bytes, mime)},
-        )
+    file_size = await asyncio.to_thread(lambda: audio_path.stat().st_size)
+    if file_size > config.MAX_UPLOAD_BYTES:
+        raise Conflict(f"音频文件超过转写上限（{config.MAX_UPLOAD_BYTES // 1024 // 1024}MB），请先裁剪后转写")
+    audio_bytes = await asyncio.to_thread(audio_path.read_bytes)
+    try:
+        async with httpx.AsyncClient(timeout=180.0, follow_redirects=False) as client:
+            resp = await client.post(
+                url,
+                headers=req_headers,
+                data=form_data,
+                files={"file": (audio_path.name, audio_bytes, mime)},
+            )
+    except httpx.HTTPError as exc:
+        raise Conflict(f"连接转写服务失败：{type(exc).__name__}") from exc
     if resp.status_code >= 400:
         detail = ""
         try:
             body = resp.json()
-            err = body.get("error")
-            detail = err.get("message") if isinstance(err, dict) else str(err or body.get("detail") or "")
+            if isinstance(body, dict):
+                err = body.get("error")
+                detail = err.get("message") if isinstance(err, dict) else str(err or body.get("detail") or "")
+            else:
+                detail = str(body)[:200]
         except ValueError:
-            detail = resp.text[:200]
+            detail = (resp.text or "")[:200]
         raise Conflict(f"转写服务返回 HTTP {resp.status_code}{('：' + detail) if detail else ''}")
 
     content_type = (resp.headers.get("content-type") or "").lower()
     if "json" in content_type or resp.text.lstrip().startswith("{"):
-        payload = resp.json()
+        try:
+            payload = resp.json()
+        except ValueError as exc:
+            raise Conflict("转写接口返回了非法的 JSON 内容") from exc
+        if not isinstance(payload, dict):
+            raise Conflict("转写接口返回的 JSON 结构不受支持")
         raw_segments = payload.get("segments")
         if isinstance(raw_segments, list) and raw_segments:
             parsed = []
             for seg in raw_segments:
+                if not isinstance(seg, dict):
+                    continue
                 text = str(seg.get("text") or "").strip()
                 if not text:
                     continue
-                start_ms = max(0, int(round(float(seg.get("start", 0)) * 1000)))
-                end_ms = int(round(float(seg.get("end", 0)) * 1000))
+                try:
+                    start_ms = max(0, int(round(float(seg.get("start", 0)) * 1000)))
+                    end_ms = int(round(float(seg.get("end", 0)) * 1000))
+                except (TypeError, ValueError):
+                    start_ms, end_ms = 0, 1500
                 if end_ms <= start_ms:
                     end_ms = start_ms + 1500
                 parsed.append({"start_ms": start_ms, "end_ms": end_ms, "text": text})
@@ -285,35 +316,39 @@ async def _call_transcription_api(
 async def transcribe_asset(
     asset_id: str,
     data: TranscribeIn,
-    conn: sqlite3.Connection = Depends(get_conn),
 ):
-    asset = _media_asset_or_404(conn, asset_id)
-    source_path = storage.resolve_media(asset["path"])
-    if not source_path:
-        raise NotFound("媒体文件已丢失")
-
-    channel, key_row = _pick_transcription_channel(conn, data.channel_id)
-    api_key = crypto.decrypt(key_row["secret"])
-    headers = db.loads(channel.get("headers"), {})
+    with db.connect() as conn:
+        asset = _media_asset_or_404(conn, asset_id)
+        if asset.get("locked"):
+            raise Conflict("该素材已锁定，禁止转写或修改字幕")
+        source_path = storage.resolve_media(asset["path"])
+        if not source_path:
+            raise NotFound("媒体文件已丢失")
+        channel, key_row = _pick_transcription_channel(conn, data.channel_id)
+        api_key = crypto.decrypt(key_row["secret"])
+        headers = db.loads(channel.get("headers"), {})
+        base_url = channel["base_url"]
+        asset_kind = asset["kind"]
+        duration_ms = int(asset.get("duration_ms") or 0)
 
     temp_dir: Path | None = None
     audio_path = source_path
     try:
-        if asset["kind"] == "video":
+        if asset_kind == "video":
             temp_dir = Path(tempfile.mkdtemp(prefix="oneframe-transcribe-", dir=config.DATA_DIR))
             audio_path = temp_dir / "audio.mp3"
             try:
-                storage.extract_audio_to_file(source_path, audio_path, fmt="mp3")
+                await asyncio.to_thread(storage.extract_audio_to_file, source_path, audio_path, fmt="mp3")
             except ValueError as exc:
                 raise Conflict(str(exc)) from exc
         segments = await _call_transcription_api(
-            base_url=channel["base_url"],
+            base_url=base_url,
             api_key=api_key,
             headers=headers,
             audio_path=audio_path,
             model=data.model.strip(),
             language=data.language.strip(),
-            duration_ms=int(asset.get("duration_ms") or 0),
+            duration_ms=duration_ms,
         )
     finally:
         if temp_dir:
@@ -323,12 +358,13 @@ async def transcribe_asset(
     stamp = db.now()
     language = data.language.strip() or "auto"
     label = data.label.strip() or f"AI 转写（{data.model.strip()}）"
-    conn.execute(
-        """
-        INSERT INTO asset_subtitles
-          (id, asset_id, language, label, source, segments, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'transcribe', ?, ?, ?)
-        """,
-        (subtitle_id, asset_id, language, label, db.dumps(segments), stamp, stamp),
-    )
-    return _serialize_subtitle(_subtitle_or_404(conn, asset_id, subtitle_id))
+    with db.connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO asset_subtitles
+              (id, asset_id, language, label, source, segments, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'transcribe', ?, ?, ?)
+            """,
+            (subtitle_id, asset_id, language, label, db.dumps(segments), stamp, stamp),
+        )
+        return _serialize_subtitle(_subtitle_or_404(conn, asset_id, subtitle_id))

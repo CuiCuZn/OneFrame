@@ -94,21 +94,23 @@ def _serialize_folders(conn: sqlite3.Connection, project_id: str) -> list[dict[s
         ):
             cover_thumbs[row["id"]] = row.get("thumb_path")
 
-    # Fallback latest asset per folder when no explicit cover is set.
+    # Fallback latest asset per folder when no explicit cover is set (1 row per folder).
     fallback_covers: dict[str, tuple[str, str | None]] = {}
     for row in db.rows(
         conn,
         """
         SELECT folder_id, id, thumb_path
-        FROM assets
-        WHERE project_id = ? AND folder_id IS NOT NULL
-        ORDER BY adopted DESC, created_at DESC
+        FROM (
+            SELECT folder_id, id, thumb_path,
+                   ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY adopted DESC, created_at DESC) AS rn
+            FROM assets
+            WHERE project_id = ? AND folder_id IS NOT NULL
+        )
+        WHERE rn = 1
         """,
         (project_id,),
     ):
-        fid = row["folder_id"]
-        if fid not in fallback_covers:
-            fallback_covers[fid] = (row["id"], row.get("thumb_path"))
+        fallback_covers[row["folder_id"]] = (row["id"], row.get("thumb_path"))
 
     items: list[dict[str, Any]] = []
     for folder in folders:
@@ -199,15 +201,17 @@ def _serialize_projects(
         conn,
         f"""
         SELECT project_id, id, thumb_path
-        FROM assets
-        WHERE project_id IN ({marks})
-        ORDER BY adopted DESC, created_at DESC
+        FROM (
+            SELECT project_id, id, thumb_path,
+                   ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY adopted DESC, created_at DESC) AS rn
+            FROM assets
+            WHERE project_id IN ({marks})
+        )
+        WHERE rn = 1
         """,
         ids,
     ):
-        pid = row["project_id"]
-        if pid not in fallback_covers:
-            fallback_covers[pid] = (row["id"], row.get("thumb_path"))
+        fallback_covers[row["project_id"]] = (row["id"], row.get("thumb_path"))
 
     result: list[dict[str, Any]] = []
     for row in project_rows:
@@ -341,6 +345,16 @@ def patch_project(
 @router.delete("/{project_id}")
 def delete_project(project_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     _project_or_404(conn, project_id)
+    locked_count = int(
+        db.scalar(
+            conn,
+            "SELECT COUNT(*) FROM assets WHERE project_id = ? AND locked = 1",
+            (project_id,),
+        )
+        or 0
+    )
+    if locked_count > 0:
+        raise Conflict("该项目下包含已锁定的不可变定稿，请先解锁后再删除项目")
     # Safe delete: detach assets & jobs instead of deleting media files.
     conn.execute(
         "UPDATE assets SET project_id = NULL, folder_id = NULL WHERE project_id = ?",
@@ -429,7 +443,22 @@ def delete_folder(
     folder_id: str,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _folder_or_404(conn, project_id, folder_id)
+    folder = _folder_or_404(conn, project_id, folder_id)
+    locked_count = int(
+        db.scalar(
+            conn,
+            "SELECT COUNT(*) FROM assets WHERE folder_id = ? AND locked = 1",
+            (folder_id,),
+        )
+        or 0
+    )
+    if locked_count > 0:
+        raise Conflict("该文件夹下包含已锁定的不可变定稿，请先解锁后再删除")
+    # Re-parent child folders so none are orphaned.
+    conn.execute(
+        "UPDATE project_folders SET parent_id = ? WHERE parent_id = ? AND project_id = ?",
+        (folder.get("parent_id"), folder_id, project_id),
+    )
     conn.execute("UPDATE assets SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
     conn.execute("UPDATE jobs SET folder_id = NULL WHERE folder_id = ?", (folder_id,))
     conn.execute("DELETE FROM project_folders WHERE id = ? AND project_id = ?", (folder_id, project_id))

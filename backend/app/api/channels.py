@@ -5,9 +5,10 @@ from __future__ import annotations
 import sqlite3
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
-from .. import crypto, db
+from .. import config, crypto, db
+from ..core import auth as auth_core, net
 from ..errors import Conflict, NotFound
 from ..providers import PROTOCOL_DOCS, catalog as protocol_catalog, get_preset
 from . import models as models_api
@@ -69,9 +70,16 @@ def _channel_or_404(conn: sqlite3.Connection, channel_id: str) -> dict:
 
 
 @router.get("")
-def list_channels(conn: sqlite3.Connection = Depends(get_conn)):
+def list_channels(request: Request, conn: sqlite3.Connection = Depends(get_conn)):
     rows = db.rows(conn, "SELECT * FROM channels ORDER BY created_at")
-    return [serialize_channel(conn, row) for row in rows]
+    items = [serialize_channel(conn, row) for row in rows]
+    user = getattr(request.state, "user", None)
+    is_non_admin = auth_core.is_auth_enabled(conn) and (not isinstance(user, dict) or user.get("role") != "admin")
+    if is_non_admin:
+        for item in items:
+            item["headers"] = {}
+            item["keys"] = []
+    return items
 
 
 @router.post("")
@@ -184,6 +192,11 @@ def update_channel(
     channel_id: str, data: ChannelIn, conn: sqlite3.Connection = Depends(get_conn)
 ):
     _channel_or_404(conn, channel_id)
+    known = {item["id"] for item in protocol_catalog()} | {"mock"}
+    if data.protocol not in known:
+        raise Conflict(f"不支持的接入协议：{data.protocol}")
+    if not data.name.strip():
+        raise Conflict("渠道名称不能为空")
     conn.execute(
         "UPDATE channels SET name=?, protocol=?, base_url=?, headers=?, enabled=?, note=?, updated_at=? WHERE id=?",
         (
@@ -203,6 +216,24 @@ def update_channel(
 @router.delete("/{channel_id}")
 def delete_channel(channel_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     _channel_or_404(conn, channel_id)
+    active = int(
+        db.scalar(
+            conn,
+            "SELECT COUNT(*) FROM jobs WHERE channel_id = ? AND status IN ('queued', 'submitting', 'running', 'downloading')",
+            (channel_id,),
+        )
+        or 0
+    )
+    if active > 0:
+        raise Conflict("该渠道下仍有进行中的任务，请等待完成或取消后再删除")
+    model_ids = [
+        row["id"] for row in db.rows(conn, "SELECT id FROM models WHERE channel_id = ?", (channel_id,))
+    ]
+    if model_ids:
+        for setting_key in ("default_image_model", "default_video_model"):
+            cur = db.scalar(conn, "SELECT v FROM settings WHERE k = ?", (setting_key,))
+            if cur in model_ids:
+                db.set_setting(conn, setting_key, "")
     conn.execute("DELETE FROM models WHERE channel_id = ?", (channel_id,))
     conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
     return {"ok": True}
@@ -266,15 +297,22 @@ def delete_key(channel_id: str, key_id: str, conn: sqlite3.Connection = Depends(
 
 @router.post("/{channel_id}/keys/{key_id}/reset")
 def reset_key(channel_id: str, key_id: str, conn: sqlite3.Connection = Depends(get_conn)):
+    row = db.one(
+        conn, "SELECT id FROM channel_keys WHERE id = ? AND channel_id = ?", (key_id, channel_id)
+    )
+    if not row:
+        raise NotFound("密钥不存在")
     conn.execute(
         "UPDATE channel_keys SET status='untested', cooldown_until=NULL, fail_count=0, last_error=NULL "
         "WHERE id=? AND channel_id=?",
         (key_id, channel_id),
     )
-    return serialize_key(db.one(conn, "SELECT * FROM channel_keys WHERE id = ?", (key_id,)))
+    return serialize_key(
+        db.one(conn, "SELECT * FROM channel_keys WHERE id = ? AND channel_id = ?", (key_id, channel_id))
+    )
 
 
-async def _probe(conn: sqlite3.Connection, row: dict, secret: str) -> dict:
+async def _probe(row: dict, secret: str) -> dict:
     if row["protocol"] == "mock":
         return {"ok": True, "models": ["mock-image", "mock-video"], "message": "离线演示渠道无需连接"}
     base = row["base_url"].rstrip("/")
@@ -288,7 +326,16 @@ async def _probe(conn: sqlite3.Connection, row: dict, secret: str) -> dict:
         headers["Authorization"] = f"Bearer {secret}"
         url = f"{base}/models"
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        url = await net.validate_url_async(
+            url,
+            allow_private=config.ALLOW_LOCAL_UPSTREAMS,
+            error_cls=Conflict,
+            label="服务地址",
+        )
+    except Conflict as exc:
+        return {"ok": False, "models": [], "message": exc.message}
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
             resp = await client.get(url, headers=headers)
     except httpx.HTTPError as exc:
         return {"ok": False, "models": [], "message": f"连接失败：{type(exc).__name__}"}
@@ -299,14 +346,20 @@ async def _probe(conn: sqlite3.Connection, row: dict, secret: str) -> dict:
         payload = resp.json()
     except ValueError:
         return {"ok": True, "models": [], "message": "地址可访问，但返回的不是模型列表"}
-    items = payload.get("data") or payload.get("models") or []
+    if isinstance(payload, list):
+        items = payload
+    elif isinstance(payload, dict):
+        items = payload.get("data") or payload.get("models") or []
+    else:
+        items = []
     models = []
     for item in items:
         if isinstance(item, str):
             models.append(item)
         elif isinstance(item, dict):
-            name = item.get("id") or item.get("name", "")
-            models.append(name.removeprefix("models/"))
+            name = str(item.get("id") or item.get("name") or "")
+            if name:
+                models.append(name.removeprefix("models/"))
     return {"ok": True, "models": models, "message": f"连接成功，读到 {len(models)} 个模型"}
 
 
@@ -314,29 +367,31 @@ async def _probe(conn: sqlite3.Connection, row: dict, secret: str) -> dict:
 async def test_channel(
     channel_id: str,
     key_id: str | None = None,
-    conn: sqlite3.Connection = Depends(get_conn),
 ):
-    row = _channel_or_404(conn, channel_id)
-    keys = db.rows(conn, "SELECT * FROM channel_keys WHERE channel_id = ? AND enabled = 1", (channel_id,))
-    if key_id:
-        keys = [key for key in keys if key["id"] == key_id]
-    if not keys and row["protocol"] != "mock":
-        raise Conflict("该渠道还没有启用中的密钥")
-    result = await _probe(conn, row, crypto.decrypt(keys[0]["secret"]) if keys else "")
-    if keys:
-        conn.execute(
-            "UPDATE channel_keys SET status=?, last_error=? WHERE id=?",
-            ("ok" if result["ok"] else "error", None if result["ok"] else result["message"][:300], keys[0]["id"]),
-        )
+    with db.connect() as conn:
+        row = _channel_or_404(conn, channel_id)
+        keys = db.rows(conn, "SELECT * FROM channel_keys WHERE channel_id = ? AND enabled = 1", (channel_id,))
+        if key_id:
+            keys = [key for key in keys if key["id"] == key_id]
+        if not keys and row["protocol"] != "mock":
+            raise Conflict("该渠道还没有启用中的密钥")
+        secret = crypto.decrypt(keys[0]["secret"]) if keys else ""
+        chosen_key_id = keys[0]["id"] if keys else None
+    result = await _probe(row, secret)
+    if chosen_key_id:
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE channel_keys SET status=?, last_error=? WHERE id=?",
+                ("ok" if result["ok"] else "error", None if result["ok"] else result["message"][:300], chosen_key_id),
+            )
     return result
 
 
 @router.post("/{channel_id}/discover")
-async def discover_models(
-    channel_id: str, conn: sqlite3.Connection = Depends(get_conn)
-):
-    row = _channel_or_404(conn, channel_id)
-    key = db.one(conn, "SELECT * FROM channel_keys WHERE channel_id=? AND enabled=1", (channel_id,))
-    secret = crypto.decrypt(key["secret"]) if key else ""
-    result = await _probe(conn, row, secret)
+async def discover_models(channel_id: str):
+    with db.connect() as conn:
+        row = _channel_or_404(conn, channel_id)
+        key = db.one(conn, "SELECT * FROM channel_keys WHERE channel_id=? AND enabled=1", (channel_id,))
+        secret = crypto.decrypt(key["secret"]) if key else ""
+    result = await _probe(row, secret)
     return {"models": result["models"], "message": result["message"], "ok": result["ok"]}

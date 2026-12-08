@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   Activity,
   Aperture,
@@ -27,17 +27,17 @@ import { ROUTES, useHashRoute } from "./lib/hooks";
 import { useStore } from "./lib/store";
 import { Button, Field, IconButton, ToastHost } from "./components/ui";
 import TaskCenter from "./components/TaskCenter";
-import Studio from "./pages/Studio";
-import Projects from "./pages/Projects";
-import Director from "./pages/Director";
-import TimelinePage from "./pages/Timeline";
-import CanvasPage from "./pages/Canvas";
-import Models from "./pages/Models";
-import Library from "./pages/Library";
-import Gallery from "./pages/Gallery";
-import Records from "./pages/Records";
-import Insights from "./pages/Insights";
-import SettingsPage from "./pages/Settings";
+const Studio = lazy(() => import("./pages/Studio"));
+const Projects = lazy(() => import("./pages/Projects"));
+const Director = lazy(() => import("./pages/Director"));
+const TimelinePage = lazy(() => import("./pages/Timeline"));
+const CanvasPage = lazy(() => import("./pages/Canvas"));
+const Models = lazy(() => import("./pages/Models"));
+const Library = lazy(() => import("./pages/Library"));
+const Gallery = lazy(() => import("./pages/Gallery"));
+const Records = lazy(() => import("./pages/Records"));
+const Insights = lazy(() => import("./pages/Insights"));
+const SettingsPage = lazy(() => import("./pages/Settings"));
 
 const ICONS: Record<string, typeof Sparkles> = {
   studio: Sparkles,
@@ -285,7 +285,14 @@ export default function App() {
             </div>
           )}
           {!loading && !error && (
-            <>
+            <Suspense
+              fallback={
+                <div className="boot">
+                  <span className="spinner" />
+                  <p>正在加载页面…</p>
+                </div>
+              }
+            >
               {route === "studio" && <Studio onGoModels={() => navigate("models")} />}
               {route === "projects" && <Projects onGoStudio={() => navigate("studio")} />}
               {route === "director" && <Director onGoStudio={() => navigate("studio")} onGoProjects={() => navigate("projects")} />}
@@ -297,7 +304,7 @@ export default function App() {
               {route === "records" && <Records />}
               {route === "insights" && <Insights />}
               {route === "settings" && <SettingsPage />}
-            </>
+            </Suspense>
           )}
         </main>
       </div>

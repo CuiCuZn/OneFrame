@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
+import httpx
+
 from ..errors import ProviderError, Unsupported
 from .base import (
     Adapter,
@@ -51,10 +53,16 @@ def _video_size(params: dict) -> str | None:
     size = params.get("size")
     if size:
         return str(size)
+    aspect = str(params.get("aspect_ratio") or "")
     resolution = str(params.get("resolution") or "").lower()
+    if not resolution and aspect:
+        resolution = "720p"
     if resolution in VIDEO_SIZES:
         width, height = VIDEO_SIZES[resolution]
-        if str(params.get("aspect_ratio")) in ("9:16", "3:4"):
+        if aspect == "1:1":
+            side = min(width, height)
+            return f"{side}x{side}"
+        if aspect in ("9:16", "3:4"):
             width, height = height, width
         return f"{width}x{height}"
     return None
@@ -70,6 +78,7 @@ class OpenAIVideoAdapter(Adapter):
     label = "OpenAI Videos 兼容"
     modalities = {"video"}
     supports_reference = True
+    supports_video = True
     param_keys = ("size", "seconds", "duration", "resolution", "aspect_ratio", "seed")
     about = (
         "标准 /v1/videos 异步任务协议：提交后返回任务 id，轮询状态，完成后从 "
@@ -93,6 +102,8 @@ class OpenAIVideoAdapter(Adapter):
             base["seconds"] = str(seconds)
         if size:
             base["size"] = str(size)
+        if req.params.get("seed") not in (None, ""):
+            base["seed"] = str(req.params["seed"])
         if req.negative:
             base["negative_prompt"] = req.negative
 
@@ -118,6 +129,10 @@ class OpenAIVideoAdapter(Adapter):
         payload = parse_json(resp, "解析视频任务")
         job_id = payload.get("id") or payload.get("task_id") or payload.get("video_id")
         status = str(payload.get("status", "queued")).lower()
+        if status in FAILED:
+            err = payload.get("error")
+            message = err.get("message") if isinstance(err, dict) else err
+            raise ProviderError(str(message) if message else f"视频任务被上游拒绝（{status}）", kind="upstream", retryable=False)
         if status in DONE:
             output, external = await self._output_from_payload(ctx, payload, job_id)
             return SubmitResult(outputs=[output], raw=payload, external_url=external)
@@ -127,21 +142,23 @@ class OpenAIVideoAdapter(Adapter):
 
     async def poll(self, ctx: ProviderContext, handle: SubmitResult) -> PollResult:
         headers = {**ctx.headers, "Authorization": f"Bearer {ctx.api_key}"}
-        resp = await ctx.client.get(
-            ctx.url(f"/videos/{handle.upstream_id}"), headers=headers, timeout=60
-        )
+        try:
+            resp = await ctx.client.get(
+                ctx.url(f"/videos/{handle.upstream_id}"), headers=headers, timeout=60
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderError(
+                f"查询视频任务网络异常：{type(exc).__name__}", kind="network", retryable=True
+            ) from exc
         raise_for_status(resp, "查询视频任务")
         payload = parse_json(resp, "解析视频任务")
         status = str(payload.get("status", "")).lower()
         raw_progress = payload.get("progress")
         progress = float(raw_progress) / 100 if isinstance(raw_progress, (int, float)) else 0.0
         if status in FAILED:
-            message = (
-                payload.get("error", {}).get("message")
-                if isinstance(payload.get("error"), dict)
-                else payload.get("error")
-            )
-            return PollResult(failed=True, error=message or f"上游视频任务状态：{status}")
+            err = payload.get("error")
+            message = err.get("message") if isinstance(err, dict) else err
+            return PollResult(failed=True, error=str(message) if message else f"上游视频任务状态：{status}")
         if status in DONE:
             output, external = await self._output_from_payload(ctx, payload, handle.upstream_id)
             return PollResult(
@@ -167,29 +184,27 @@ class OpenAIVideoAdapter(Adapter):
         return await self._download(ctx, video_id), None
 
     async def _fetch_media(self, ctx: ProviderContext, url: str) -> Output:
-        headers = {**ctx.headers}
+        auth_headers = {**ctx.headers}
         if ctx.api_key:
-            headers["Authorization"] = f"Bearer {ctx.api_key}"
-        resp = await ctx.client.get(url, headers=headers, timeout=ctx.timeout, follow_redirects=True)
-        if resp.status_code >= 400:
-            raise_for_status(resp, "下载视频")
-        if not resp.content:
-            raise ProviderError("视频结果为空", kind="upstream")
-        return Output(data=resp.content, kind="video", mime="video/mp4")
+            auth_headers["Authorization"] = f"Bearer {ctx.api_key}"
+        data = await self.fetch_bytes(
+            ctx,
+            url,
+            auth_headers=auth_headers,
+            auth_origin=ctx.base_url,
+        )
+        return Output(data=data, kind="video", mime="video/mp4")
 
     async def _download(self, ctx: ProviderContext, video_id: str | None) -> Output:
         if not video_id:
             raise ProviderError("视频任务缺少编号，无法下载结果", kind="upstream")
-        headers = {**ctx.headers, "Authorization": f"Bearer {ctx.api_key}"}
-        resp = await ctx.client.get(
+        auth_headers = {**ctx.headers}
+        if ctx.api_key:
+            auth_headers["Authorization"] = f"Bearer {ctx.api_key}"
+        data = await self.fetch_bytes(
+            ctx,
             ctx.url(f"/videos/{video_id}/content"),
-            headers=headers,
-            timeout=ctx.timeout,
-            follow_redirects=True,
+            auth_headers=auth_headers,
+            auth_origin=ctx.base_url,
         )
-        if resp.status_code >= 400:
-            raise_for_status(resp, "下载视频")
-        data = resp.content
-        if not data:
-            raise ProviderError("视频结果为空", kind="upstream")
         return Output(data=data, kind="video", mime=mime_for("video"))

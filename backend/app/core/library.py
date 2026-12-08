@@ -44,13 +44,25 @@ OPC_CUSTOM_FILES: tuple[tuple[str, str], ...] = (
 OPC_HAIR_MAP = {"short": "短发", "medium": "中发", "long": "长发"}
 
 
-def allowed_roots() -> list[Path]:
-    """Data dir + env roots + roots saved from the Settings page."""
+def allowed_roots(conn: sqlite3.Connection | None = None) -> list[Path]:
+    """Allowed media subdirs + env roots + roots saved from the Settings page.
 
-    roots = [config.DATA_DIR, *config.LIBRARY_ROOTS]
+    Excludes the top-level ``DATA_DIR`` so internal files such as ``secret.key``
+    and ``oneframe.db`` can never be indexed or served through the library API.
+    """
+
+    roots = [
+        config.MEDIA_DIR,
+        config.UPLOAD_DIR,
+        config.THUMB_DIR,
+        *config.LIBRARY_ROOTS,
+    ]
     try:
-        with db.connect() as conn:
+        if conn is not None:
             row = db.one(conn, "SELECT v FROM settings WHERE k = 'library_roots'")
+        else:
+            with db.connect() as local_conn:
+                row = db.one(local_conn, "SELECT v FROM settings WHERE k = 'library_roots'")
         if row and row["v"]:
             for raw in str(row["v"]).split(";"):
                 raw = raw.strip()
@@ -61,11 +73,63 @@ def allowed_roots() -> list[Path]:
     return roots
 
 
-def is_allowed(path: Path) -> bool:
+def _resolve_roots(
+    roots: Iterable[Path] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> list[Path]:
+    raw = roots if roots is not None else allowed_roots(conn=conn)
+    return [r.resolve() for r in raw]
+
+
+def is_allowed(
+    path: Path,
+    *,
+    roots: list[Path] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> bool:
     resolved = path.resolve()
+    resolved_roots = roots if roots is not None else _resolve_roots(conn=conn)
     return any(
-        resolved == root or root in resolved.parents for root in (r.resolve() for r in allowed_roots())
+        resolved == root or root in resolved.parents for root in resolved_roots
     )
+
+
+def resolve_item_path(
+    raw: str | None,
+    *,
+    roots: list[Path] | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> Path | None:
+    """Resolve a stored library path (absolute or DATA_DIR-relative) within allowed roots."""
+    if not raw:
+        return None
+    p = Path(raw)
+    candidate = (config.DATA_DIR / p).resolve() if not p.is_absolute() else p.resolve()
+    if not candidate.is_file():
+        return None
+    if not is_allowed(candidate, roots=roots, conn=conn):
+        return None
+    return candidate
+
+
+def _safe_under(base_resolved: Path, rel: str | None, roots: list[Path]) -> Path | None:
+    """Resolve a gallery-relative image path, confining it inside ``base_resolved`` and ``roots``."""
+    if not rel:
+        return None
+    raw = str(rel).strip()
+    if not raw or raw.startswith(("http://", "https://")):
+        return None
+    try:
+        resolved = (base_resolved / raw).resolve()
+    except OSError:
+        return None
+    if resolved != base_resolved and base_resolved not in resolved.parents:
+        return None
+    if resolved.suffix.lower() not in IMAGE_SUFFIXES or not resolved.is_file():
+        return None
+    if not is_allowed(resolved, roots=roots):
+        return None
+    return resolved
 
 
 def resolve_allowed(path: str) -> Path:
@@ -184,25 +248,32 @@ def import_folder(path: str, kind: str = "other", limit: int = 5000) -> dict[str
     if not root.exists():
         raise FileNotFoundError(f"目录不存在：{root}")
     if root.is_file():
+        if root.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ValueError("仅支持导入图片文件")
         files = [root]
     else:
-        files = [
-            item
-            for item in root.rglob("*")
-            if item.is_file() and item.suffix.lower() in IMAGE_SUFFIXES | VIDEO_SUFFIXES
-        ][:limit]
+        files = []
+        for item in root.rglob("*"):
+            if item.is_file() and item.suffix.lower() in IMAGE_SUFFIXES:
+                files.append(item)
+                if len(files) >= limit:
+                    break
     added = 0
     with db.connect() as conn:
+        resolved_roots = _resolve_roots(conn=conn)
         for file in files:
-            if file.suffix.lower() in VIDEO_SUFFIXES:
+            resolved_file = file.resolve()
+            if not is_allowed(resolved_file, roots=resolved_roots):
                 continue
             try:
-                with Image.open(file) as image:
+                with Image.open(resolved_file) as image:
                     width, height = image.size
             except Exception:
-                width = height = None
+                continue
             relative = file.relative_to(root).as_posix() if root.is_dir() else file.name
             classification = taxonomy.classify_folder(relative, file.stem)
+            computed_thumb = _thumb(resolved_file)
+            thumb_value = str((config.DATA_DIR / computed_thumb).resolve()) if computed_thumb else None
             item = {
                 "source": f"folder:{root}",
                 "external_id": relative,
@@ -210,11 +281,11 @@ def import_folder(path: str, kind: str = "other", limit: int = 5000) -> dict[str
                 "title": file.stem,
                 "subtitle": relative,
                 **_classification_fields(classification),
-                "image_path": str(file),
-                "thumb_path": _thumb(file),
+                "image_path": str(resolved_file),
+                "thumb_path": thumb_value,
                 "width": width,
                 "height": height,
-                "meta": {"size": file.stat().st_size},
+                "meta": {"size": resolved_file.stat().st_size},
             }
             added += int(bool(_insert(conn, item)))
     return {"added": added, "scanned": len(files), "root": str(root)}
@@ -245,18 +316,29 @@ def _shisei_views(entry: dict) -> list[dict]:
     return [view for view in raw if isinstance(view, dict)] if isinstance(raw, list) else []
 
 
-def _depth_files(base: Path, pose_id: str) -> tuple[Path | None, Path | None]:
-    if not pose_id:
+def _depth_files(
+    base: Path, pose_id: str, roots: list[Path] | None = None
+) -> tuple[Path | None, Path | None]:
+    if not pose_id or "/" in pose_id or "\\" in pose_id or ".." in pose_id:
         return None, None
+    base_resolved = base.resolve()
     depth = thumb = None
     for suffix in (".webp", ".png", ".jpg", ".jpeg"):
-        candidate = base / "img" / "depth" / f"{pose_id}{suffix}"
-        if candidate.is_file():
+        candidate = (base_resolved / "img" / "depth" / f"{pose_id}{suffix}").resolve()
+        if (
+            base_resolved in candidate.parents
+            and candidate.is_file()
+            and (roots is None or is_allowed(candidate, roots=roots))
+        ):
             depth = candidate
             break
     for suffix in (".webp", ".png", ".jpg", ".jpeg"):
-        candidate = base / "thumbs" / "depth" / f"{pose_id}{suffix}"
-        if candidate.is_file():
+        candidate = (base_resolved / "thumbs" / "depth" / f"{pose_id}{suffix}").resolve()
+        if (
+            base_resolved in candidate.parents
+            and candidate.is_file()
+            and (roots is None or is_allowed(candidate, roots=roots))
+        ):
             thumb = candidate
             break
     return depth, thumb
@@ -279,7 +361,9 @@ def import_pose_gallery(root: str) -> dict[str, Any]:
     sources: dict[str, int] = {}
     source_id = f"pose-gallery:{base}"
 
+    base_resolved = base.resolve()
     with db.connect() as conn:
+        resolved_roots = _resolve_roots(conn=conn)
         for kind, filename in GALLERY_FILES:
             entries = _load_json(data_dir / filename)
             scanned += len(entries)
@@ -295,15 +379,15 @@ def import_pose_gallery(root: str) -> dict[str, Any]:
                         if not image_rel or str(image_rel).startswith(("http://", "https://")):
                             skipped_remote += 1
                             continue
-                        image_path = (base / image_rel).resolve()
-                        if not image_path.exists() or not is_allowed(image_path):
+                        image_path = _safe_under(base_resolved, image_rel, resolved_roots)
+                        if not image_path:
                             skipped_missing += 1
                             continue
                         thumb_rel = view.get("缩略图") or entry.get("缩略图")
-                        thumb_path = (base / thumb_rel).resolve() if thumb_rel else None
-                        if not thumb_path or not thumb_path.exists():
+                        thumb_path = _safe_under(base_resolved, thumb_rel, resolved_roots)
+                        if not thumb_path:
                             computed = _thumb(image_path)
-                            thumb_value = str(config.DATA_DIR / computed) if computed else None
+                            thumb_value = str((config.DATA_DIR / computed).resolve()) if computed else None
                         else:
                             thumb_value = str(thumb_path)
                         view_label = str(view.get("label") or "")
@@ -355,17 +439,17 @@ def import_pose_gallery(root: str) -> dict[str, Any]:
                 if str(image_rel).startswith(("http://", "https://")):
                     skipped_remote += 1
                     continue
-                image_path = (base / image_rel).resolve()
-                if not image_path.exists() or not is_allowed(image_path):
+                image_path = _safe_under(base_resolved, image_rel, resolved_roots)
+                if not image_path:
                     skipped_missing += 1
                     continue
                 thumb_rel = entry.get("缩略图")
-                thumb_path = (base / thumb_rel).resolve() if thumb_rel else None
-                if thumb_path and thumb_path.exists():
+                thumb_path = _safe_under(base_resolved, thumb_rel, resolved_roots)
+                if thumb_path:
                     thumb_value = str(thumb_path)
                 else:
                     computed = _thumb(image_path)
-                    thumb_value = str(config.DATA_DIR / computed) if computed else None
+                    thumb_value = str((config.DATA_DIR / computed).resolve()) if computed else None
 
                 classification = taxonomy.classify_entry(kind, entry)
                 title = str(entry.get(title_key) or entry.get("标题") or entry.get("名称") or entry.get("id") or "")
@@ -374,7 +458,7 @@ def import_pose_gallery(root: str) -> dict[str, Any]:
                 angle = str(entry.get("角度") or "")
                 depth_path = depth_thumb = None
                 if kind == "pose":
-                    depth_path, depth_thumb = _depth_files(base, pose_id)
+                    depth_path, depth_thumb = _depth_files(base_resolved, pose_id, resolved_roots)
                     if depth_path:
                         depth_added += 1
                 meta: dict[str, Any] = {
@@ -455,15 +539,26 @@ def _opc_bilingual(value: Any) -> str:
     return str(value or "").strip()
 
 
-def _opc_resolve_asset(base: Path, rel: str | None) -> Path | None:
+def _opc_resolve_asset(
+    base: Path, rel: str | None, roots: list[Path] | None = None
+) -> Path | None:
     if not rel:
         return None
     raw = str(rel).strip().lstrip("/")
     if not raw or raw.startswith(("http://", "https://")):
         return None
-    for candidate in (base / "public" / raw, base / raw):
-        resolved = candidate.resolve()
-        if resolved.is_file() and is_allowed(resolved):
+    base_resolved = base.resolve()
+    for candidate in (base_resolved / "public" / raw, base_resolved / raw):
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if (
+            (resolved == base_resolved or base_resolved in resolved.parents)
+            and resolved.suffix.lower() in IMAGE_SUFFIXES
+            and resolved.is_file()
+            and is_allowed(resolved, roots=roots)
+        ):
             return resolved
     return None
 
@@ -543,6 +638,7 @@ def import_open_pose_costume(root: str) -> dict[str, Any]:
     source_id = f"open-pose-costume:{base}"
 
     with db.connect() as conn:
+        resolved_roots = _resolve_roots(conn=conn)
         for kind, filename in OPC_CUSTOM_FILES:
             entries = _load_json(custom_dir / filename)
             for entry in entries:
@@ -557,25 +653,25 @@ def import_open_pose_costume(root: str) -> dict[str, Any]:
                     sources[kind] = sources.get(kind, 0) + 1
                     variant_id = str(variant.get("id") or entry_id).strip()
                     image_path = _opc_resolve_asset(
-                        base, variant.get("original") or variant.get("image")
+                        base, variant.get("original") or variant.get("image"), resolved_roots
                     )
                     if not image_path:
                         skipped_missing += 1
                         continue
-                    thumb_path = _opc_resolve_asset(base, variant.get("thumbnail"))
+                    thumb_path = _opc_resolve_asset(base, variant.get("thumbnail"), resolved_roots)
                     if thumb_path:
                         thumb_value: str | None = str(thumb_path)
                     else:
                         computed = _thumb(image_path)
-                        thumb_value = str(config.DATA_DIR / computed) if computed else None
+                        thumb_value = str((config.DATA_DIR / computed).resolve()) if computed else None
 
                     depth_path = depth_thumb = None
                     depth_info = variant.get("depth")
                     if kind == "pose" and isinstance(depth_info, dict):
                         depth_path = _opc_resolve_asset(
-                            base, depth_info.get("original") or depth_info.get("image")
+                            base, depth_info.get("original") or depth_info.get("image"), resolved_roots
                         )
-                        depth_thumb = _opc_resolve_asset(base, depth_info.get("thumbnail"))
+                        depth_thumb = _opc_resolve_asset(base, depth_info.get("thumbnail"), resolved_roots)
                         if depth_path:
                             depth_added += 1
 
@@ -670,6 +766,12 @@ def add_uploaded(
     title = Path(filename or "上传素材").stem
     classification = taxonomy.classify_upload(title)
     item_id = db.new_id()
+    img_p = Path(image_path)
+    abs_image = str((config.DATA_DIR / img_p).resolve()) if not img_p.is_absolute() else str(img_p.resolve())
+    abs_thumb: str | None = None
+    if thumb_path:
+        th_p = Path(thumb_path)
+        abs_thumb = str((config.DATA_DIR / th_p).resolve()) if not th_p.is_absolute() else str(th_p.resolve())
     item = {
         "id": item_id,
         "source": "upload",
@@ -678,8 +780,8 @@ def add_uploaded(
         "title": title,
         "subtitle": filename,
         **_classification_fields(classification),
-        "image_path": image_path,
-        "thumb_path": thumb_path,
+        "image_path": abs_image,
+        "thumb_path": abs_thumb,
         "width": width,
         "height": height,
         "meta": meta or {"filename": filename},
@@ -732,6 +834,10 @@ def add_asset_reference(conn: sqlite3.Connection, asset: dict) -> tuple[str, boo
 # ── queries ───────────────────────────────────────────────────────────────
 
 
+def _escape_like(token: str) -> str:
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _scope(
     *,
     kind: str = "",
@@ -754,8 +860,9 @@ def _scope(
     if depth_only:
         clauses.append("i.has_depth = 1")
     for token in taxonomy.query_tokens(query):
-        clauses.append("i.search_text LIKE ?")
-        args.append(f"%{token}%")
+        esc = f"%{_escape_like(token)}%"
+        clauses.append("(i.search_text LIKE ? ESCAPE '\\' OR i.tags LIKE ? ESCAPE '\\')")
+        args.extend([esc, esc])
     if favorite:
         clauses.append("i.favorite = 1")
 
@@ -823,18 +930,25 @@ def serialize_item(row: dict) -> dict[str, Any]:
     return item
 
 
-def item_variants(conn: sqlite3.Connection, item_id: str) -> dict[str, Any] | None:
+def item_variants(
+    conn: sqlite3.Connection, item_id: str, *, include_nsfw: bool = True
+) -> dict[str, Any] | None:
     item = db.one(conn, "SELECT * FROM library_items WHERE id = ?", (item_id,))
     if not item:
         return None
-    group_key = item.get("group_key") or item.get("external_id") or item["id"]
-    rows = db.rows(
-        conn,
-        "SELECT * FROM library_items WHERE group_key = ? ORDER BY variant_label, created_at, title",
-        (group_key,),
-    )
+    raw_group = (item.get("group_key") or "").strip()
+    if not raw_group:
+        _attach_facets(conn, [item])
+        return {"group_key": item["id"], "items": [serialize_item(item)]}
+    sql = "SELECT * FROM library_items WHERE group_key = ?"
+    if not include_nsfw:
+        sql += " AND nsfw = 0"
+    sql += " ORDER BY variant_label, created_at, title"
+    rows = db.rows(conn, sql, (raw_group,))
+    if not rows:
+        rows = [item]
     _attach_facets(conn, rows)
-    return {"group_key": group_key, "items": [serialize_item(row) for row in rows]}
+    return {"group_key": raw_group, "items": [serialize_item(row) for row in rows]}
 
 
 def random_item(
@@ -1090,12 +1204,18 @@ def facets(
             f"SELECT COUNT(*) FROM library_items i WHERE {hidden_where} AND i.nsfw = 1",
             hidden_args,
         ) or 0
-    visible_total = db.scalar(
+    summary = db.one(
         conn,
-        "SELECT COUNT(*) FROM library_items" + ("" if include_nsfw else " WHERE nsfw = 0"),
-    ) or 0
-    depth_where = "has_depth = 1" + ("" if include_nsfw else " AND nsfw = 0")
-    depth_total = db.scalar(conn, f"SELECT COUNT(*) FROM library_items WHERE {depth_where}") or 0
+        """
+        SELECT
+            SUM(CASE WHEN (? = 1 OR nsfw = 0) THEN 1 ELSE 0 END) AS visible_total,
+            SUM(CASE WHEN has_depth = 1 AND (? = 1 OR nsfw = 0) THEN 1 ELSE 0 END) AS depth_total
+        FROM library_items
+        """,
+        (int(include_nsfw), int(include_nsfw)),
+    ) or {}
+    visible_total = int(summary.get("visible_total") or 0)
+    depth_total = int(summary.get("depth_total") or 0)
     return {
         "kinds": [{"kind": row["kind"], "count": row["count"], "label": taxonomy.KIND_LABEL.get(row["kind"], row["kind"])} for row in tree_kinds],
         "tree": tree,
@@ -1137,7 +1257,10 @@ def _source_entries(rows: list[dict]) -> dict[str, dict[str, dict]]:
                     if not entry.get("id"):
                         continue
                     if filename == "costume-shisei-zh.json":
-                        for view in _shisei_views(entry):
+                        views = _shisei_views(entry)
+                        if not views:
+                            views = [{"id": "selected", "label": ""}]
+                        for view in views:
                             mapping[f"costume-view:{entry['id']}:{view.get('id')}"] = {
                                 **entry,
                                 "服装名称": f"{entry.get('服装名称') or entry.get('id')} · {view.get('label') or ''}".strip(" ·"),
@@ -1155,12 +1278,28 @@ def _source_entries(rows: list[dict]) -> dict[str, dict[str, dict]]:
             mapping = {}
             for kind, filename in OPC_CUSTOM_FILES:
                 for entry in _load_json(custom_dir / filename):
+                    force_nsfw = bool(entry.get("extended") or _opc_text(entry.get("category")) == "内衣")
+                    extra_search = " ".join(
+                        part
+                        for part in (
+                            _opc_bilingual(entry.get("keywords")),
+                            _opc_bilingual(entry.get("title")),
+                            str(entry.get("code") or ""),
+                            " ".join(_opc_text(t) for t in (entry.get("tags") or [])),
+                        )
+                        if part
+                    ).lower()
                     for variant in entry.get("variants") or []:
                         if not isinstance(variant, dict):
                             continue
                         vid = str(variant.get("id") or entry.get("id") or "").strip()
                         if vid:
-                            mapping[f"{kind}:{vid}"] = _opc_to_taxonomy_entry(kind, entry, variant)
+                            tax_entry = _opc_to_taxonomy_entry(kind, entry, variant)
+                            if force_nsfw:
+                                tax_entry["_force_nsfw"] = True
+                            if extra_search:
+                                tax_entry["_extra_search"] = extra_search
+                            mapping[f"{kind}:{vid}"] = tax_entry
             cache[source] = mapping
     return cache
 
@@ -1172,7 +1311,13 @@ def _classify_row(
 ) -> taxonomy.Classification:
     entry = entries.get(row["source"], {}).get(row.get("external_id") or "")
     if entry:
-        return taxonomy.classify_entry(row["kind"], entry)
+        classification = taxonomy.classify_entry(row["kind"], entry)
+        if entry.get("_force_nsfw"):
+            classification.nsfw = True
+        extra_search = entry.get("_extra_search")
+        if extra_search:
+            classification.search_text = f"{classification.search_text} {extra_search}".strip()[:2000]
+        return classification
 
     known = previous or {}
 
@@ -1340,24 +1485,44 @@ def file_for(
     item = db.one(conn, "SELECT * FROM library_items WHERE id = ?", (item_id,))
     if not item:
         raise FileNotFoundError("素材不存在")
-    candidates: list[Path] = []
+    candidates: list[str] = []
     if variant == "depth":
         if prefer_thumb and item.get("depth_thumb_path"):
-            candidates.append(Path(item["depth_thumb_path"]))
+            candidates.append(item["depth_thumb_path"])
         if item.get("depth_path"):
-            candidates.append(Path(item["depth_path"]))
+            candidates.append(item["depth_path"])
     else:
         if prefer_thumb and item.get("thumb_path"):
-            candidates.append(Path(item["thumb_path"]))
-        candidates.append(Path(item["image_path"]))
-    for candidate in candidates:
-        if candidate.exists() and is_allowed(candidate):
-            return candidate.resolve(), "image"
+            candidates.append(item["thumb_path"])
+        if item.get("image_path"):
+            candidates.append(item["image_path"])
+    resolved_roots = _resolve_roots(conn=conn)
+    for raw in candidates:
+        found = resolve_item_path(raw, roots=resolved_roots)
+        if found:
+            return found, "image"
     raise FileNotFoundError("素材文件已不存在或被移动到允许目录之外")
 
 
 def delete_item(conn: sqlite3.Connection, item_id: str) -> None:
+    row = db.one(conn, "SELECT source, image_path, thumb_path FROM library_items WHERE id = ?", (item_id,))
     conn.execute("DELETE FROM library_items WHERE id = ?", (item_id,))
+    if not row:
+        return
+    # Clean up generated library thumbnails (always under THUMB_DIR) and uploaded files (under UPLOAD_DIR).
+    thumbs_root = config.THUMB_DIR.resolve()
+    uploads_root = config.UPLOAD_DIR.resolve()
+    for key, allowed_root in (("thumb_path", thumbs_root), ("image_path", uploads_root if row.get("source") == "upload" else None)):
+        raw = row.get(key)
+        if not raw or allowed_root is None:
+            continue
+        p = Path(raw)
+        target = (config.DATA_DIR / p).resolve() if not p.is_absolute() else p.resolve()
+        if allowed_root in target.parents and target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
 
 
 def collect_files(paths: Iterable[str]) -> list[Path]:

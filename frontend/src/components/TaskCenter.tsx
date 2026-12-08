@@ -169,7 +169,7 @@ export default function TaskCenter({
                   ))}
                 </div>
               ) : (
-                <a className="btn btn-ghost btn-sm" href="#/records">
+                <a className="btn btn-ghost btn-sm" href="#/records" onClick={onClose}>
                   <ExternalLink size={13} /> 记录
                 </a>
               )}
