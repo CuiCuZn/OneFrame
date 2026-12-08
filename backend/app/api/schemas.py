@@ -111,6 +111,9 @@ class CompileIn(BaseModel):
 class AssetPatch(BaseModel):
     favorite: bool | None = None
     tags: str | None = Field(default=None, max_length=500)
+    width: int | None = Field(default=None, ge=1, le=16384)
+    height: int | None = Field(default=None, ge=1, le=16384)
+    duration_ms: int | None = Field(default=None, ge=1, le=86_400_000)
 
 
 class SplitIn(BaseModel):
@@ -121,6 +124,20 @@ class SplitIn(BaseModel):
 
 class UpscaleIn(BaseModel):
     factor: Literal[2, 4] = 2
+
+
+class TrimIn(BaseModel):
+    start_ms: int = Field(ge=0)
+    end_ms: int = Field(gt=0)
+    precise: bool = False
+
+
+class FrameIn(BaseModel):
+    at_ms: int = Field(ge=0)
+
+
+class CoverIn(BaseModel):
+    at_ms: int = Field(ge=0)
 
 
 class PromptIn(BaseModel):
@@ -148,7 +165,7 @@ class LibraryPatch(BaseModel):
 
 
 class ImportIn(BaseModel):
-    mode: Literal["folder", "pose_gallery"] = "folder"
+    mode: Literal["folder", "pose_gallery", "open_pose_costume"] = "folder"
     path: str
     kind: str = "other"
 

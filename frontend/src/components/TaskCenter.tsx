@@ -34,30 +34,37 @@ export default function TaskCenter({
   open: boolean;
   onClose: () => void;
 }) {
-  const { toast } = useStore();
-  const [active, setActive] = useState<Job[]>([]);
+  const { activeJobs: active, refreshActiveJobs, toast } = useStore();
   const [recent, setRecent] = useState<Job[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState("");
 
   const refresh = useCallback(async () => {
     try {
-      const [live, latest] = await Promise.all([
-        api.jobs.list({ status: "active", limit: 50 }),
+      const [, latest] = await Promise.all([
+        refreshActiveJobs(),
         api.jobs.list({ limit: 10 }),
       ]);
-      setActive(live.items);
       setRecent(latest.items.filter((job) => !ACTIVE.has(job.status)).slice(0, 8));
     } catch (error) {
       if (open) toast(error instanceof ApiError ? error.message : "任务读取失败", "error");
     }
-  }, [open, toast]);
+  }, [open, refreshActiveJobs, toast]);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
     void refresh().finally(() => setLoading(false));
-    const timer = window.setInterval(() => void refresh(), 2500);
+    const timer = window.setInterval(() => {
+      void api.jobs
+        .list({ limit: 10 })
+        .then((latest) => {
+          setRecent(latest.items.filter((job) => !ACTIVE.has(job.status)).slice(0, 8));
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [open, refresh]);
 

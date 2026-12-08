@@ -10,7 +10,7 @@ import {
 } from "react";
 import { api, ApiError } from "./api";
 import { applyTheme, persistTheme, resolveTheme, storedTheme, type ResolvedTheme, type ThemeMode } from "./theme";
-import type { Catalog, Channel, Model } from "./types";
+import type { Catalog, Channel, Job, Model } from "./types";
 
 export interface Toast {
   id: number;
@@ -23,6 +23,8 @@ interface StoreValue {
   models: Model[];
   channels: Channel[];
   settings: Record<string, string>;
+  activeJobs: Job[];
+  activeJobCount: number;
   loading: boolean;
   error: string | null;
   toasts: Toast[];
@@ -31,6 +33,7 @@ interface StoreValue {
   refresh: () => Promise<void>;
   refreshModels: () => Promise<void>;
   refreshChannels: () => Promise<void>;
+  refreshActiveJobs: () => Promise<Job[]>;
   saveSetting: (key: string, value: string) => Promise<void>;
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
@@ -44,6 +47,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [models, setModels] = useState<Model[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [activeJobs, setActiveJobs] = useState<Job[]>([]);
+  const [activeJobCount, setActiveJobCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
@@ -96,6 +101,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setChannels(await api.channels.list());
   }, []);
 
+  const refreshActiveJobs = useCallback(async () => {
+    try {
+      const data = await api.jobs.list({ status: "active", limit: 50 });
+      setActiveJobs(data.items);
+      setActiveJobCount(data.total);
+      return data.items;
+    } catch {
+      return [];
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshActiveJobs();
+  }, [refreshActiveJobs]);
+
+  useEffect(() => {
+    const delay = activeJobCount > 0 ? 2500 : 6000;
+    const timer = window.setInterval(() => {
+      void refreshActiveJobs();
+    }, delay);
+    return () => window.clearInterval(timer);
+  }, [activeJobCount, refreshActiveJobs]);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
@@ -132,6 +160,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       models,
       channels,
       settings,
+      activeJobs,
+      activeJobCount,
       loading,
       error,
       toasts,
@@ -140,6 +170,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh,
       refreshModels,
       refreshChannels,
+      refreshActiveJobs,
       saveSetting,
       theme,
       resolvedTheme,
@@ -150,6 +181,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       models,
       channels,
       settings,
+      activeJobs,
+      activeJobCount,
       loading,
       error,
       toasts,
@@ -158,6 +191,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refresh,
       refreshModels,
       refreshChannels,
+      refreshActiveJobs,
       saveSetting,
       theme,
       resolvedTheme,

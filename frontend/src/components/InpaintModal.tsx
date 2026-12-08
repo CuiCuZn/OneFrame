@@ -14,7 +14,7 @@ interface Props {
 }
 
 export default function InpaintModal({ open, asset, onClose }: Props) {
-  const { models, toast } = useStore();
+  const { catalog, models, refreshActiveJobs, toast } = useStore();
   const [modelId, setModelId] = useState("");
   const [prompt, setPrompt] = useState("");
   const [brush, setBrush] = useState(42);
@@ -28,16 +28,26 @@ export default function InpaintModal({ open, asset, onClose }: Props) {
   const strokesRef = useRef<Stroke[]>([]);
   const currentRef = useRef<Stroke | null>(null);
 
+  const maskProtocols = useMemo(
+    () =>
+      new Set(
+        (catalog?.protocols ?? [])
+          .filter((protocol) => protocol.supports_mask)
+          .map((protocol) => protocol.id),
+      ),
+    [catalog],
+  );
+
   const candidates = useMemo(
     () =>
       models.filter(
         (model) =>
           model.modality === "image" &&
           model.available &&
-          model.protocol === "openai_image" &&
+          (maskProtocols.size ? maskProtocols.has(model.protocol) : model.protocol === "openai_image") &&
           model.caps.features.includes("inpaint"),
       ),
-    [models],
+    [models, maskProtocols],
   );
 
   useEffect(() => {
@@ -225,6 +235,7 @@ export default function InpaintModal({ open, asset, onClose }: Props) {
         source: "tool:inpaint",
       });
       setJob(await api.jobs.get(result.job_id));
+      void refreshActiveJobs();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交失败", "error");
     } finally {

@@ -85,7 +85,9 @@ export interface JobAsset {
   version?: number;
   url: string;
   thumb_url: string;
+  poster_url?: string;
   download_url?: string;
+  meta?: Record<string, unknown>;
 }
 
 export interface Attempt {
@@ -120,6 +122,7 @@ export interface Job {
   duration_ms: number | null;
   prompt: string;
   canceled: boolean;
+  can_resume?: boolean;
   assets: JobAsset[];
   asset_count: number;
   request?: GenerateRequest & { model_name?: string; modality?: Modality };
@@ -137,6 +140,7 @@ export interface Asset {
   negative: string;
   model_id: string | null;
   model_name: string;
+  channel_name?: string;
   params: Record<string, unknown>;
   favorite: boolean;
   tags: string;
@@ -150,10 +154,18 @@ export interface Asset {
   meta: Record<string, unknown>;
   url: string;
   thumb_url: string;
+  poster_url: string;
   download_url: string;
 }
 
-export type AssetOrigin = "generated" | "upload" | "url" | "upscaled" | "split";
+export type AssetOrigin =
+  | "generated"
+  | "upload"
+  | "url"
+  | "upscaled"
+  | "split"
+  | "trimmed"
+  | "frame";
 
 export interface AssetRef {
   role: string;
@@ -260,6 +272,7 @@ export interface ProtocolDoc {
   modalities: string[];
   supports_reference: boolean;
   supports_video: boolean;
+  supports_mask?: boolean;
   params: string[];
   about: string;
   base_url?: string;
@@ -355,6 +368,8 @@ export interface SystemInfo {
   data_bytes: number;
   media_bytes: number;
   ffmpeg: string;
+  host?: string;
+  port?: number;
   library_roots: string[];
   workers: { image: number; video: number };
 }

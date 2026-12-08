@@ -14,7 +14,7 @@ export default function RefineModal({
   asset: Asset | JobAsset | null;
   onClose: () => void;
 }) {
-  const { models, toast } = useStore();
+  const { models, refreshActiveJobs, toast } = useStore();
   const [modelId, setModelId] = useState("");
   const [extra, setExtra] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,10 +36,16 @@ export default function RefineModal({
     if (!open) return;
     setJob(null);
     setExtra("");
-    if (!modelId || !candidates.some((model) => model.id === modelId)) {
-      setModelId(candidates[0]?.id ?? "");
-    }
-  }, [open, modelId, candidates]);
+  }, [open, asset?.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    setModelId((current) =>
+      current && candidates.some((model) => model.id === current)
+        ? current
+        : candidates[0]?.id ?? "",
+    );
+  }, [open, candidates]);
 
   useEffect(() => {
     if (!job || !["queued", "submitting", "running"].includes(job.status)) return;
@@ -75,6 +81,7 @@ export default function RefineModal({
         source: "tool:refine",
       });
       setJob(await api.jobs.get(result.job_id));
+      void refreshActiveJobs();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交失败", "error");
     } finally {

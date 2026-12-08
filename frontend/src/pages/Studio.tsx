@@ -1,60 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Archive,
   ArrowRight,
   BookOpen,
-  Brush,
-  Check,
   ChevronDown,
-  Clipboard,
   Clapperboard,
-  Clock,
-  Combine,
   Download,
-  Expand,
   GitCompare,
-  Grid2X2,
   ImagePlus,
-  Images,
-  Link2,
-  Loader2,
-  Lock,
-  Maximize2,
   Palette,
   Plus,
   RotateCcw,
-  Shirt,
-  Shuffle,
   Sparkles,
-  Star,
   Trash2,
-  Unlock,
-  Upload,
-  UserRound,
-  Wand2,
   X,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
-import {
-  formatDurationMs,
-  formatRelative,
-  money,
-  useCopy,
-  useInterval,
-  usePersistentState,
-} from "../lib/hooks";
-import type {
-  Asset,
-  Catalog,
-  Job,
-  JobAsset,
-  LibraryFacets,
-  LibraryItem,
-  LibraryTree,
-  Model,
-  RefInput,
-} from "../lib/types";
+import { money, useInterval, usePersistentState } from "../lib/hooks";
+import type { Asset, Job, JobAsset, LibraryItem, RefInput } from "../lib/types";
 import CompareModal, { type CompareSource } from "../components/CompareModal";
 import CompositeRefModal from "../components/CompositeRefModal";
 import CostumeExtractModal from "../components/CostumeExtractModal";
@@ -65,35 +28,34 @@ import MatrixModal from "../components/MatrixModal";
 import PromptLibraryDrawer from "../components/PromptLibraryDrawer";
 import EnhanceModal from "../components/EnhanceModal";
 import RefineModal from "../components/RefineModal";
-import VersionStrip from "../components/VersionStrip";
-import { Badge, Button, EmptyState, IconButton, Modal, Segmented, Toggle } from "../components/ui";
+import JobRow from "../components/studio/JobRow";
+import RefPickerModal from "../components/studio/RefPickerModal";
+import RefTray from "../components/studio/RefTray";
+import ResultTile from "../components/studio/ResultTile";
+import StudioLightbox from "../components/studio/StudioLightbox";
+import {
+  ACTIVE_JOBS_KEY,
+  isTerminal,
+  refFullUrl,
+  roleFromLibraryKind,
+  type RefSlot,
+} from "../components/studio/types";
+import { Badge, Button, EmptyState, Modal, Segmented } from "../components/ui";
 
 interface Props {
   onGoModels: () => void;
 }
 
-interface RefSlot {
-  key: string;
-  role: string;
-  name: string;
-  thumb: string;
-  asset_id?: string;
-  library_id?: string;
-  variant?: "base" | "depth";
-  group_key?: string;
-}
-
-const ROLE_ORDER = ["character", "costume", "pose", "style", "reference"];
-const ACTIVE_JOBS_KEY = "of.activeJobIds";
-
-function refFullUrl(ref: RefSlot): string {
-  if (ref.library_id) return `/api/library/${ref.library_id}/file`;
-  if (ref.asset_id) return `/api/assets/${ref.asset_id}/file`;
-  return ref.thumb;
+interface DraftPayload {
+  prompt?: string;
+  negative?: string;
+  model_id?: string | null;
+  params?: Record<string, unknown>;
+  refs?: { asset_id?: string; role?: string; name?: string }[];
 }
 
 export default function Studio({ onGoModels }: Props) {
-  const { catalog, models, settings, toast } = useStore();
+  const { catalog, models, settings, refreshActiveJobs, toast } = useStore();
   const [modality, setModality] = usePersistentState<"image" | "video">("of.modality", "image");
   const [modelId, setModelId] = useState("");
   const [prompt, setPrompt] = usePersistentState("of.prompt", "");
@@ -110,7 +72,6 @@ export default function Studio({ onGoModels }: Props) {
   const [recentOpen, setRecentOpen] = usePersistentState<boolean>("of.studioRecentOpen", true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerRole, setPickerRole] = useState("character");
   const [submitting, setSubmitting] = useState(false);
   const [sessionAssets, setSessionAssets] = useState<JobAsset[]>([]);
   const [activeJobs, setActiveJobs] = useState<Job[]>([]);
@@ -156,6 +117,49 @@ export default function Studio({ onGoModels }: Props) {
   const showNegative = features.includes("negative");
   const showSeed = features.includes("seed");
   const showCount = (model?.caps.max_count ?? 1) > 1;
+
+  const applyDraft = useCallback(
+    (draft: DraftPayload) => {
+      if (draft.prompt) setPrompt(draft.prompt);
+      if (draft.negative) {
+        setNegative(draft.negative);
+        setNegativeOpen(true);
+      }
+      if (draft.model_id) {
+        const target = models.find((item) => item.id === draft.model_id);
+        if (target) {
+          setModality(target.modality);
+          setModelId(target.id);
+        }
+      }
+      const nextParams = draft.params ?? {};
+      if (nextParams.aspect_ratio) setAspect(String(nextParams.aspect_ratio));
+      if (nextParams.duration) setDuration(String(nextParams.duration));
+      if (nextParams.resolution) {
+        const value = String(nextParams.resolution);
+        if (["1K", "2K", "4K"].includes(value)) setResolution(value);
+        else setVideoResolution(value);
+      }
+      if (nextParams.seed != null && nextParams.seed !== "") {
+        setSeed(String(nextParams.seed));
+      }
+      if (draft.refs?.length) {
+        setRefs(
+          draft.refs
+            .filter((ref) => ref.asset_id)
+            .map((ref) => ({
+              key: `asset-${ref.asset_id}`,
+              role: ref.role || "reference",
+              name: ref.name || "上一版结果",
+              thumb: `/api/assets/${ref.asset_id}/file?size=thumb`,
+              asset_id: ref.asset_id,
+            })),
+        );
+      }
+      toast("已恢复参数", "success");
+    },
+    [models, setAspect, setDuration, setModality, setNegative, setPrompt, setRefs, setResolution, setVideoResolution, toast],
+  );
 
   useEffect(() => {
     if (!pool.length) {
@@ -208,7 +212,7 @@ export default function Studio({ onGoModels }: Props) {
     try {
       const parsed = JSON.parse(raw) as { item?: LibraryItem; role?: string; variant?: string } | LibraryItem;
       const item = "item" in parsed && parsed.item ? parsed.item : (parsed as LibraryItem);
-      const role = ("role" in parsed && parsed.role) || "reference";
+      const role = ("role" in parsed && parsed.role) || roleFromLibraryKind(item.kind, "reference");
       const variant: "base" | "depth" =
         "variant" in parsed && parsed.variant === "depth" ? "depth" : "base";
       setRefs((current) => {
@@ -233,7 +237,7 @@ export default function Studio({ onGoModels }: Props) {
     } catch {
       /* ignore */
     }
-  }, [setRefs, toast]);
+  }, [setRefs]);
 
   // Reusing a work from the gallery: restore prompt, params and (optionally) the reference.
   useEffect(() => {
@@ -241,55 +245,14 @@ export default function Studio({ onGoModels }: Props) {
     if (!raw) return;
     window.localStorage.removeItem("of.pendingDraft");
     try {
-      const draft = JSON.parse(raw) as {
-        prompt?: string;
-        negative?: string;
-        model_id?: string | null;
-        params?: Record<string, unknown>;
-        refs?: { asset_id?: string; role?: string; name?: string }[];
-      };
-      if (draft.prompt) setPrompt(draft.prompt);
-      if (draft.negative) {
-        setNegative(draft.negative);
-        setNegativeOpen(true);
-      }
-      if (draft.model_id) {
-        const target = models.find((item) => item.id === draft.model_id);
-        if (target) {
-          setModality(target.modality);
-          setModelId(target.id);
-        }
-      }
-      const params = draft.params ?? {};
-      if (params.aspect_ratio) setAspect(String(params.aspect_ratio));
-      if (params.duration) setDuration(String(params.duration));
-      if (params.resolution) {
-        const value = String(params.resolution);
-        if (["1K", "2K", "4K"].includes(value)) setResolution(value);
-        else setVideoResolution(value);
-      }
-      if (draft.refs?.length) {
-        setRefs(
-          draft.refs
-            .filter((ref) => ref.asset_id)
-            .map((ref) => ({
-              key: `asset-${ref.asset_id}`,
-              role: ref.role || "reference",
-              name: ref.name || "上一版结果",
-              thumb: `/api/assets/${ref.asset_id}/file?size=thumb`,
-              asset_id: ref.asset_id,
-            })),
-        );
-      }
-      toast("已恢复上一次的参数", "success");
+      applyDraft(JSON.parse(raw) as DraftPayload);
     } catch {
       /* ignore */
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keep in-flight jobs across page switches: ids live in localStorage and are
-  // re-fetched when the studio mounts again.
+  // Keep in-flight jobs across page switches.
   useEffect(() => {
     if (restoredJobs.current) return;
     restoredJobs.current = true;
@@ -312,20 +275,22 @@ export default function Studio({ onGoModels }: Props) {
           return null;
         }
       }),
-    ).then((jobs) => {
-      const valid = jobs.filter(Boolean) as Job[];
-      if (!valid.length) return;
-      const fresh = valid
-        .filter((job) => job.status === "succeeded")
-        .flatMap((job) => job.assets);
-      if (fresh.length) {
-        setSessionAssets((current) => {
-          const known = new Set(current.map((asset) => asset.id));
-          return [...fresh.filter((asset) => !known.has(asset.id)), ...current];
-        });
-      }
-      setActiveJobs(valid.filter((job) => !isTerminal(job.status)));
-    }).finally(() => setJobsRestored(true));
+    )
+      .then((jobs) => {
+        const valid = jobs.filter(Boolean) as Job[];
+        if (!valid.length) return;
+        const fresh = valid
+          .filter((job) => job.status === "succeeded")
+          .flatMap((job) => job.assets);
+        if (fresh.length) {
+          setSessionAssets((current) => {
+            const known = new Set(current.map((asset) => asset.id));
+            return [...fresh.filter((asset) => !known.has(asset.id)), ...current];
+          });
+        }
+        setActiveJobs(valid.filter((job) => !isTerminal(job.status)));
+      })
+      .finally(() => setJobsRestored(true));
   }, []);
 
   useEffect(() => {
@@ -364,6 +329,7 @@ export default function Studio({ onGoModels }: Props) {
     );
     const finished = updated.filter((job) => isTerminal(job.status));
     if (finished.length) {
+      void refreshActiveJobs();
       const fresh = finished.flatMap((job) => job.assets);
       if (fresh.length) {
         setSessionAssets((current) => {
@@ -384,7 +350,7 @@ export default function Studio({ onGoModels }: Props) {
         }
       }
     }
-  }, [activeIds.join(","), loadRecent, toast]);
+  }, [activeIds.join(","), loadRecent, refreshActiveJobs, toast]);
 
   useInterval(() => void poll(), activeIds.length ? 1200 : null);
 
@@ -430,7 +396,9 @@ export default function Studio({ onGoModels }: Props) {
   }, [model, aspect, resolution, duration, videoResolution, seed, showSeed]);
 
   const addRef = (ref: RefSlot) => {
-    setRefs((current) => [...current.filter((item) => item.role !== ref.role || ref.role === "reference"), ref].slice(-6));
+    setRefs((current) =>
+      [...current.filter((item) => item.role !== ref.role || ref.role === "reference"), ref].slice(-6),
+    );
   };
 
   const removeRef = (key: string) => setRefs((current) => current.filter((item) => item.key !== key));
@@ -596,11 +564,31 @@ export default function Studio({ onGoModels }: Props) {
     }
   };
 
+  const toggleFavorite = async (asset: JobAsset | Asset) => {
+    const next = !Boolean(asset.favorite);
+    try {
+      await api.assets.patch(asset.id, { favorite: next });
+      setSessionAssets((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, favorite: next } : item)),
+      );
+      setRecent((current) =>
+        current.map((item) => (item.id === asset.id ? { ...item, favorite: next } : item)),
+      );
+      setLightbox((current) =>
+        current && current.id === asset.id ? { ...current, favorite: next } : current,
+      );
+      toast(next ? "已收藏" : "已取消收藏", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "收藏操作失败", "error");
+    }
+  };
+
   const upscaleAsset = async (asset: JobAsset | Asset) => {
     if (!window.confirm("本地放大只提升分辨率，不会补充 AI 细节。继续放大 2 倍？")) return;
     try {
       const result = await api.assets.upscale(asset.id, 2);
       setLightbox(result);
+      void loadRecent();
       toast("已生成 2x 放大版本", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "放大失败", "error");
@@ -631,7 +619,7 @@ export default function Studio({ onGoModels }: Props) {
     }
     try {
       const data = await api.assets.refs(asset.id);
-      const refs = data.items
+      const validRefs = data.items
         .filter((item) => !item.missing)
         .map((item) => ({
           url: item.url,
@@ -639,14 +627,14 @@ export default function Studio({ onGoModels }: Props) {
           kind: "reference" as const,
           missing: item.missing,
         }));
-      if (!refs.length) {
+      if (!validRefs.length) {
         toast("这条结果没有可用的参考图", "error");
         return;
       }
       setCompare({
         left: { url: asset.url, label: "生成结果", kind: "generated" },
-        right: refs[0],
-        alternatives: refs,
+        right: validRefs[0],
+        alternatives: validRefs,
         mode: "fidelity",
       });
     } catch (error) {
@@ -710,7 +698,6 @@ export default function Studio({ onGoModels }: Props) {
         style,
       });
       const job = await api.jobs.get(result.job_id);
-      // Persist right away: the user may leave this page before React flushes.
       try {
         const saved = JSON.parse(window.localStorage.getItem(ACTIVE_JOBS_KEY) || "[]") as string[];
         if (!saved.includes(job.id)) {
@@ -720,6 +707,7 @@ export default function Studio({ onGoModels }: Props) {
         /* ignore */
       }
       setActiveJobs((current) => [job, ...current].slice(0, 6));
+      void refreshActiveJobs();
       toast(`已进入队列 · ${result.target?.channel_name ?? ""}`, "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交失败", "error");
@@ -734,6 +722,7 @@ export default function Studio({ onGoModels }: Props) {
       toast(result.message);
       const job = await api.jobs.get(id);
       setActiveJobs((current) => current.map((item) => (item.id === id ? job : item)));
+      void refreshActiveJobs();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "取消失败", "error");
     }
@@ -744,9 +733,22 @@ export default function Studio({ onGoModels }: Props) {
       await api.jobs.retry(id);
       const job = await api.jobs.get(id);
       setActiveJobs((current) => current.map((item) => (item.id === id ? job : item)));
+      void refreshActiveJobs();
       toast("已重新排队");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "重试失败", "error");
+    }
+  };
+
+  const resumeJob = async (id: string) => {
+    try {
+      await api.jobs.resume(id);
+      const job = await api.jobs.get(id);
+      setActiveJobs((current) => current.map((item) => (item.id === id ? job : item)));
+      void refreshActiveJobs();
+      toast("已恢复上游状态查询");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "恢复查询失败", "error");
     }
   };
 
@@ -856,170 +858,28 @@ export default function Studio({ onGoModels }: Props) {
             </div>
 
             {showRefs && (
-              <div className="composer-refs">
-                <div className="composer-refs-head">
-                  <div className="composer-refs-title">
-                    <Images size={14} />
-                    <span>参考图</span>
-                    <span className="composer-refs-count">{refs.length}/{model?.caps.max_refs ?? 6}</span>
-                  </div>
-                  <div className="composer-refs-actions">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Upload size={13} />}
-                      onClick={() => fileInput.current?.click()}
-                    >
-                      上传
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Images size={13} />}
-                      onClick={() => setPickerOpen(true)}
-                    >
-                      参考库
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Link2 size={13} />}
-                      onClick={() => setUrlOpen(true)}
-                      title="从图片 URL 添加参考"
-                    >
-                      URL
-                    </Button>
-                    {modality === "image" && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        icon={<Shirt size={13} />}
-                        onClick={() => setCostumeOpen(true)}
-                        title="从穿搭照片提取服装单品"
-                      >
-                        提取服饰
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Combine size={13} />}
-                      onClick={() => setCompositeOpen(true)}
-                      disabled={refs.length < 2}
-                      title="把多张参考合成一张"
-                    >
-                      合成参考
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      icon={<Shuffle size={13} />}
-                      onClick={() => void randomizeRefs()}
-                      loading={randomBusy}
-                      title="随机搭配姿势、服装、人像；锁定的槽位不变"
-                    >
-                      随机搭配
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<Wand2 size={13} />}
-                      onClick={() => void compilePrompt()}
-                      disabled={!refs.length}
-                      title="给每张参考图指定角色并编排进提示词"
-                    >
-                      编排提示词
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="composer-refs-body">
-                  {refs.length === 0 ? (
-                    <div
-                      className="composer-refs-empty"
-                      onClick={() => fileInput.current?.click()}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        if (e.dataTransfer.files?.length) {
-                          void uploadRefs(e.dataTransfer.files);
-                        }
-                      }}
-                    >
-                      <ImagePlus size={16} style={{ color: "var(--faint)" }} />
-                      <span>点击上传或拖入参考图，也可从参考库选择（支持指定人物、服装、姿势、风格）</span>
-                    </div>
-                  ) : (
-                    <div className="composer-refs-list">
-                      {refs.map((ref) => (
-                        <div className="composer-ref-card" key={ref.key}>
-                          <button
-                            type="button"
-                            className="ref-open"
-                            title="查看大图"
-                            onClick={() => setRefPreview(ref)}
-                          >
-                            <img className="ref-thumb" src={ref.thumb} alt={ref.name} loading="lazy" />
-                          </button>
-                          <div className="composer-ref-meta">
-                            <select
-                              className="ref-role"
-                              value={ref.role}
-                              onChange={(event) => changeRole(ref.key, event.target.value)}
-                            >
-                              {ROLE_ORDER.map((role) => (
-                                <option key={role} value={role}>
-                                  {slots.find((item) => item.id === role)?.name ?? role}
-                                </option>
-                              ))}
-                            </select>
-                            <span className="ref-name" title={ref.name}>{ref.name}</span>
-                          </div>
-                          <button
-                            type="button"
-                            className={`ref-lock ${locks[ref.role] ? "is-on" : ""}`}
-                            onClick={() =>
-                              setLocks((current) => ({ ...current, [ref.role]: !current[ref.role] }))
-                            }
-                            title={locks[ref.role] ? "解锁槽位" : "锁定槽位（随机搭配时不变）"}
-                          >
-                            {locks[ref.role] ? <Lock size={11} /> : <Unlock size={11} />}
-                          </button>
-                          <button
-                            type="button"
-                            className="composer-ref-remove"
-                            onClick={() => removeRef(ref.key)}
-                            title="移除"
-                          >
-                            <X size={12} />
-                          </button>
-                        </div>
-                      ))}
-
-                      {refs.length < (model?.caps.max_refs ?? 6) && (
-                        <button
-                          type="button"
-                          className="composer-ref-add"
-                          onClick={() => fileInput.current?.click()}
-                          title="添加更多参考图"
-                        >
-                          <Plus size={14} />
-                          <span>添加</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <input
-                  ref={fileInput}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  hidden
-                  onChange={(event) => void uploadRefs(event.target.files)}
-                />
-              </div>
+              <RefTray
+                modality={modality}
+                maxRefs={model?.caps.max_refs ?? 6}
+                refs={refs}
+                slots={slots}
+                locks={locks}
+                randomBusy={randomBusy}
+                fileInput={fileInput}
+                onUpload={uploadRefs}
+                onOpenPicker={() => setPickerOpen(true)}
+                onOpenUrl={() => setUrlOpen(true)}
+                onOpenCostume={() => setCostumeOpen(true)}
+                onOpenComposite={() => setCompositeOpen(true)}
+                onRandomize={() => void randomizeRefs()}
+                onCompilePrompt={() => void compilePrompt()}
+                onPreview={setRefPreview}
+                onChangeRole={changeRole}
+                onToggleLock={(role) =>
+                  setLocks((current) => ({ ...current, [role]: !current[role] }))
+                }
+                onRemove={removeRef}
+              />
             )}
 
             <textarea
@@ -1243,7 +1103,8 @@ export default function Studio({ onGoModels }: Props) {
                 )}
                 {showRefs && refs.length > 0 && (
                   <span>
-                    {refs.length} 张参考 · {refs.map((ref) => slots.find((r) => r.id === ref.role)?.name).join(" / ")}
+                    {refs.length} 张参考 ·{" "}
+                    {refs.map((ref) => slots.find((r) => r.id === ref.role)?.name).join(" / ")}
                   </span>
                 )}
               </div>
@@ -1294,7 +1155,13 @@ export default function Studio({ onGoModels }: Props) {
             </div>
             <div className="job-list">
               {activeJobs.map((job) => (
-                <JobRow key={job.id} job={job} onCancel={cancelJob} onRetry={retryJob} />
+                <JobRow
+                  key={job.id}
+                  job={job}
+                  onCancel={cancelJob}
+                  onRetry={retryJob}
+                  onResume={resumeJob}
+                />
               ))}
             </div>
           </div>
@@ -1330,8 +1197,8 @@ export default function Studio({ onGoModels }: Props) {
               </a>
             </div>
           </div>
-          {recentOpen && (
-            (sessionAssets.length ? sessionAssets : recent).length === 0 ? (
+          {recentOpen &&
+            ((sessionAssets.length ? sessionAssets : recent).length === 0 ? (
               <EmptyState
                 compact
                 icon={<ImagePlus size={18} />}
@@ -1345,27 +1212,19 @@ export default function Studio({ onGoModels }: Props) {
                     key={asset.id}
                     asset={asset as JobAsset}
                     onOpen={() => setLightbox(asset as JobAsset)}
-                    onFavorite={async () => {
-                      await api.assets.patch(asset.id, { favorite: true });
-                      toast("已收藏", "success");
-                    }}
+                    onFavorite={() => void toggleFavorite(asset)}
                   />
                 ))}
               </div>
-            )
-          )}
+            ))}
         </div>
       </section>
 
-
-
-      <RefPicker
+      <RefPickerModal
         open={pickerOpen}
         onClose={() => setPickerOpen(false)}
-        role={pickerRole}
-        onRole={setPickerRole}
         onPick={(item, variant) => {
-          const autoRole = (item.kind && ROLE_ORDER.includes(item.kind)) ? item.kind : pickerRole;
+          const autoRole = roleFromLibraryKind(item.kind, "reference");
           addRef({
             key: `lib-${item.id}-${variant ?? "base"}`,
             role: autoRole,
@@ -1400,7 +1259,10 @@ export default function Studio({ onGoModels }: Props) {
               <h3>参考图</h3>
               <div className="kv">
                 <b>用途</b>
-                <span>{slots.find((item) => item.id === refPreview.role)?.name ?? refPreview.role}</span>
+                <span>
+                  {slots.find((item) => item.id === refPreview.role)?.name ?? refPreview.role}
+                  {refPreview.variant === "depth" ? " · 深度图" : ""}
+                </span>
                 <b>名称</b>
                 <span>{refPreview.name || "—"}</span>
               </div>
@@ -1423,9 +1285,20 @@ export default function Studio({ onGoModels }: Props) {
         </div>
       )}
 
-      <Lightbox
+      <StudioLightbox
         asset={lightbox}
         onClose={() => setLightbox(null)}
+        onFavorite={(asset) => void toggleFavorite(asset)}
+        onReuse={(asset) => {
+          applyDraft({
+            prompt: (asset as Asset).prompt,
+            negative: (asset as Asset).negative,
+            model_id: (asset as Asset).model_id,
+            params: ((asset as Asset).params ?? {}) as Record<string, unknown>,
+            refs: [],
+          });
+          setLightbox(null);
+        }}
         onCompare={(asset) => void compareAsset(asset)}
         onChangePose={(asset) => void changePose(asset)}
         onTool={(tool, asset) => {
@@ -1443,6 +1316,22 @@ export default function Studio({ onGoModels }: Props) {
             right: { url: lightbox.url, label: "当前版本", kind: "asset" },
             mode: "selection",
           });
+        }}
+        onVideoMetadata={(asset, meta) => {
+          void api.assets
+            .patch(asset.id, meta)
+            .then((updated) => {
+              setSessionAssets((current) =>
+                current.map((item) => (item.id === updated.id ? { ...item, ...meta } : item)),
+              );
+              setRecent((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+              setLightbox((current) =>
+                current && current.id === updated.id ? { ...current, ...meta } : current,
+              );
+            })
+            .catch(() => {
+              /* best effort */
+            });
         }}
       />
 
@@ -1558,552 +1447,3 @@ export default function Studio({ onGoModels }: Props) {
     </div>
   );
 }
-
-function isTerminal(status: string): boolean {
-  return ["succeeded", "failed", "canceled", "uncertain"].includes(status);
-}
-
-function JobRow({
-  job,
-  onCancel,
-  onRetry,
-}: {
-  job: Job;
-  onCancel: (id: string) => void;
-  onRetry: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const done = isTerminal(job.status);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (done) return;
-    const timer = window.setInterval(() => {
-      setNow(Date.now());
-    }, 40);
-    return () => window.clearInterval(timer);
-  }, [done]);
-
-  const elapsedMs = useMemo(() => {
-    if (done) {
-      if (job.duration_ms != null) return job.duration_ms;
-      if (job.finished_at && (job.started_at || job.created_at)) {
-        return Math.max(0, new Date(job.finished_at).getTime() - new Date(job.started_at || job.created_at).getTime());
-      }
-      return null;
-    }
-    const start = job.started_at || job.created_at;
-    if (!start) return 0;
-    return Math.max(0, now - new Date(start).getTime());
-  }, [done, job.duration_ms, job.finished_at, job.started_at, job.created_at, now]);
-
-  const attempts = (job.attempts ?? []).slice(-4).reverse();
-  return (
-    <div className="job-card">
-      <div className="job-card-head">
-        <span className={`job-dot ${job.status}`} />
-        <span className="job-model" title={`${job.channel_name ? `${job.channel_name} · ` : ""}${job.model_name}`}>
-          {job.channel_name && <span className="job-channel-badge">{job.channel_name}</span>}
-          {job.model_name}
-        </span>
-        <Badge
-          tone={
-            job.status === "succeeded"
-              ? "ok"
-              : job.status === "failed" || job.status === "uncertain"
-                ? "error"
-                : "accent"
-          }
-        >
-          {statusLabel(job.status)}
-        </Badge>
-        {!done ? (
-          <span className="job-timer-badge running mono" title="生成中，实时耗时">
-            <Clock size={11} className="spin-slow" />
-            <span>{formatDurationMs(elapsedMs)}</span>
-          </span>
-        ) : elapsedMs != null ? (
-          <span className="job-timer-badge done mono" title="生成总耗时">
-            <span>耗时 {formatDurationMs(elapsedMs)}</span>
-          </span>
-        ) : null}
-        <span className="job-stage">{job.stage || formatRelative(job.created_at)}</span>
-      </div>
-      {!done && (
-        <div className="job-bar">
-          <i style={{ width: `${Math.max(6, Math.min(100, job.progress * 100))}%` }} />
-        </div>
-      )}
-      {job.error && <p className="job-error">{job.error}</p>}
-      <div className="job-actions">
-        {!done ? (
-          <button className="btn btn-ghost btn-sm" onClick={() => onCancel(job.id)}>
-            取消
-          </button>
-        ) : job.status === "failed" || job.status === "uncertain" ? (
-          <button className="btn btn-soft btn-sm" onClick={() => onRetry(job.id)}>
-            重试
-          </button>
-        ) : null}
-        <button className="btn btn-ghost btn-sm" onClick={() => setOpen((value) => !value)}>
-          {open ? "收起" : "详情"}
-        </button>
-      </div>
-      {open && (
-        <div className="job-attempts">
-          {attempts.length === 0 && <span className="faint">还没有线路记录</span>}
-          {attempts.map((attempt, index) => (
-            <div className="job-attempt" key={`${attempt.at}-${index}`}>
-              <em>{attempt.phase}</em>
-              <span>
-                {[attempt.channel, attempt.key, attempt.message].filter(Boolean).join(" · ") ||
-                  attempt.model ||
-                  "—"}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function statusLabel(status: Job["status"]): string {
-  return (
-    {
-      queued: "排队中",
-      submitting: "提交中",
-      running: "生成中",
-      succeeded: "完成",
-      failed: "失败",
-      canceled: "已取消",
-      uncertain: "待核对",
-    } as const
-  )[status];
-}
-
-function ResultTile({
-  asset,
-  onOpen,
-  onFavorite,
-}: {
-  asset: JobAsset;
-  onOpen: () => void;
-  onFavorite: () => void;
-}) {
-  return (
-    <div className={`tile ${asset.kind === "video" ? "is-video" : ""}`} onClick={onOpen}>
-      <img src={asset.thumb_url} alt="" loading="lazy" />
-      {asset.kind === "video" && (
-        <div className="tile-play">
-          <span>
-            <Clapperboard size={18} />
-          </span>
-        </div>
-      )}
-      <div className="tile-overlay">
-        <div className="tile-actions">
-          <button
-            className="tile-action"
-            title="收藏"
-            onClick={(event) => {
-              event.stopPropagation();
-              onFavorite();
-            }}
-          >
-            <Star size={14} />
-          </button>
-          <a
-            className="tile-action"
-            title="下载"
-            href={`/api/assets/${asset.id}/file?dl=1`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <Download size={14} />
-          </a>
-          <button className="tile-action" title="查看" onClick={onOpen}>
-            <Expand size={14} />
-          </button>
-        </div>
-        <span className="tile-caption">
-          {asset.width && asset.height ? `${asset.width} × ${asset.height}` : ""}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function RefPicker({
-  open,
-  onClose,
-  role: _role,
-  onRole: _onRole,
-  onPick,
-}: {
-  open: boolean;
-  onClose: () => void;
-  role?: string;
-  onRole?: (role: string) => void;
-  onPick: (item: LibraryItem, variant?: "base" | "depth") => void;
-}) {
-  const { toast } = useStore();
-  const [items, setItems] = useState<LibraryItem[]>([]);
-  const [facets, setFacets] = useState<LibraryFacets | null>(null);
-  const [kind, setKind] = useState("");
-  const [level1, setLevel1] = useState("");
-  const [level2, setLevel2] = useState("");
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [initialLoaded, setInitialLoaded] = useState(false);
-  const gridRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQuery(query), 160);
-    return () => clearTimeout(timer);
-  }, [query]);
-
-  const tree = facets?.tree.find((entry) => entry.kind === kind);
-  const level1Node = tree?.children.find((entry) => entry.value === level1);
-  const level1Field = tree?.fields.level1 ?? "";
-  const level2Field = tree?.fields.level2 ?? "";
-
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    api.library
-      .facets({ q: debouncedQuery })
-      .then((data) => {
-        if (alive) setFacets(data);
-      })
-      .catch(() => {
-        /* the grid still works without facets */
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open, debouncedQuery]);
-
-  useEffect(() => {
-    if (!open) return;
-    const filters: string[] = [];
-    if (level1Field && level1) filters.push(`${level1Field}:${level1}`);
-    if (level2Field && level2) filters.push(`${level2Field}:${level2}`);
-    let alive = true;
-    setLoading(true);
-    api.library
-      .list({ kind, q: debouncedQuery, facets: filters, limit: 60 })
-      .then((data) => {
-        if (alive) {
-          setItems(data.items);
-          setInitialLoaded(true);
-        }
-      })
-      .catch(() => toast("参考库读取失败", "error"))
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open, kind, level1, level2, debouncedQuery, level1Field, level2Field, toast]);
-
-  const pickKind = (value: string) => {
-    setKind(value);
-    setLevel1("");
-    setLevel2("");
-    if (gridRef.current) gridRef.current.scrollTop = 0;
-  };
-
-  const breadcrumb = [tree?.label, level1, level2].filter(Boolean).join(" · ");
-
-  return (
-    <Modal
-      open={open}
-      title="从参考库选择"
-      subtitle={breadcrumb || "选中后自动带入创作台"}
-      onClose={onClose}
-      width={860}
-    >
-      <div className="picker-filter">
-        <div className="picker-filter-row picker-filter-row-top">
-          <span className="facet-label">类型</span>
-          <div className="facet-values">
-            <button className={`chip ${!kind ? "is-active" : ""}`} onClick={() => pickKind("")}>
-              全部 {facets ? <span className="faint">{facets.total}</span> : null}
-            </button>
-            {(facets?.tree ?? []).map((entry) => (
-              <button
-                key={entry.kind}
-                className={`chip ${kind === entry.kind ? "is-active" : ""}`}
-                onClick={() => pickKind(entry.kind)}
-              >
-                {entry.label} <span className="faint">{entry.count}</span>
-              </button>
-            ))}
-          </div>
-          <div className="picker-search-wrap">
-            <input
-              className="input picker-search-input"
-              placeholder="搜索素材"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
-        </div>
-
-        {tree && (
-          <div className="picker-filter-row">
-            <span className="facet-label">{level1Field}</span>
-            <div className="facet-values">
-              {tree.children.map((entry) => (
-                <button
-                  key={entry.value}
-                  className={`chip ${level1 === entry.value ? "is-active" : ""}`}
-                  onClick={() => {
-                    setLevel1(level1 === entry.value ? "" : entry.value);
-                    setLevel2("");
-                    if (gridRef.current) gridRef.current.scrollTop = 0;
-                  }}
-                >
-                  {entry.value} <span className="faint">{entry.count}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {level1Node && level1Node.children.length > 0 && (
-          <div className="picker-filter-row">
-            <span className="facet-label">{level2Field}</span>
-            <div className="facet-values">
-              {level1Node.children.map((entry) => (
-                <button
-                  key={entry.value}
-                  className={`chip ${level2 === entry.value ? "is-active" : ""}`}
-                  onClick={() => {
-                    setLevel2(level2 === entry.value ? "" : entry.value);
-                    if (gridRef.current) gridRef.current.scrollTop = 0;
-                  }}
-                >
-                  {entry.value} <span className="faint">{entry.count}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="picker-body-wrap">
-        {!initialLoaded && loading ? (
-          <div className="loading-row picker-loading-placeholder">
-            <Loader2 size={16} className="spin" /> 正在读取素材库…
-          </div>
-        ) : items.length === 0 ? (
-          <EmptyState
-            compact
-            icon={<Images size={18} />}
-            title="没有匹配的素材"
-            description="换个分类或关键词；也可以去「参考库」导入本地文件夹。"
-          />
-        ) : (
-          <div
-            ref={gridRef}
-            className={`picker-grid ${loading ? "is-loading" : ""}`}
-          >
-            {items.map((item) => (
-              <div className="picker-item-wrap" key={item.id}>
-                <button className="picker-item" onClick={() => onPick(item)}>
-                  <img src={item.thumb_url} alt="" loading="lazy" />
-                  {Boolean(item.has_depth) && <span className="picker-depth-badge">深度</span>}
-                  <span>{item.title || item.category_path || item.category}</span>
-                </button>
-                {Boolean(item.has_depth) && (
-                  <button
-                    type="button"
-                    className="picker-depth-use"
-                    title="以深度图作为参考"
-                    onClick={() => onPick(item, "depth")}
-                  >
-                    用深度图
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-        {initialLoaded && loading && (
-          <div className="picker-loading-badge">
-            <Loader2 size={12} className="spin" />
-            <span>加载中…</span>
-          </div>
-        )}
-      </div>
-    </Modal>
-  );
-}
-
-function Lightbox({
-  asset,
-  onClose,
-  onCompare,
-  onChangePose,
-  onTool,
-  onUpscale,
-  onVersionSelect,
-  onVersionCompare,
-}: {
-  asset: JobAsset | Asset | null;
-  onClose: () => void;
-  onCompare: (asset: JobAsset | Asset) => void;
-  onChangePose: (asset: JobAsset | Asset) => void;
-  onTool: (tool: "inpaint" | "refine" | "split" | "character", asset: JobAsset | Asset) => void;
-  onUpscale: (asset: JobAsset | Asset) => void;
-  onVersionSelect: (asset: Asset) => void;
-  onVersionCompare: (asset: Asset) => void;
-}) {
-  const { copied, copy } = useCopy();
-  if (!asset) return null;
-  const prompt = (asset as Asset).prompt;
-  const negative = (asset as Asset).negative;
-  const modelName = (asset as Asset).model_name;
-  const createdAt = (asset as Asset).created_at;
-  const params = ((asset as Asset).params ?? {}) as Record<string, unknown>;
-  return (
-    <div className="lightbox" onClick={onClose}>
-      <div className="lb-stage" onClick={(event) => event.stopPropagation()}>
-        <button className="icon-btn lb-close" onClick={onClose} title="关闭">
-          <X size={18} />
-        </button>
-        {asset.kind === "video" ? (
-          <video src={asset.url} controls autoPlay loop playsInline poster={asset.thumb_url} />
-        ) : (
-          <img src={asset.url} alt="" />
-        )}
-      </div>
-      <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
-        <div>
-          <h3>生成信息</h3>
-          <div className="kv">
-            <b>模型</b>
-            <span>{modelName || "—"}</span>
-            <b>尺寸</b>
-            <span>{asset.width && asset.height ? `${asset.width} × ${asset.height}` : "—"}</span>
-            <b>时间</b>
-            <span>{formatRelative(createdAt ?? null)}</span>
-            {params.aspect_ratio || params.resolution ? (
-              <>
-                <b>参数</b>
-                <span>
-                  {String(params.aspect_ratio ?? "")}
-                  {params.aspect_ratio && params.resolution ? " · " : ""}
-                  {String(params.resolution ?? "")}
-                  {params.seed ? ` · seed ${params.seed}` : ""}
-                </span>
-              </>
-            ) : null}
-          </div>
-        </div>
-        {prompt && (
-          <div>
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <h3>提示词</h3>
-              <button className="btn btn-ghost btn-sm" onClick={() => void copy(prompt)}>
-                {copied ? <Check size={13} /> : <Clipboard size={13} />}
-                {copied ? "已复制" : "复制"}
-              </button>
-            </div>
-            <div className="lb-prompt">{prompt}</div>
-          </div>
-        )}
-        {negative && (
-          <div>
-            <h3>反向词</h3>
-            <div className="lb-prompt">{negative}</div>
-          </div>
-        )}
-        <div className="lb-actions">
-          <a className="btn btn-soft" href={`/api/assets/${asset.id}/file?dl=1`}>
-            <Download size={15} /> 下载原文件
-          </a>
-          <button
-            className="btn btn-ghost"
-            onClick={async () => {
-              await api.assets.patch(asset.id, { favorite: true });
-            }}
-          >
-            <Star size={15} /> 收藏
-          </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              window.localStorage.setItem(
-                "of.pendingDraft",
-                JSON.stringify({
-                  prompt,
-                  negative,
-                  model_id: (asset as Asset).model_id,
-                  params,
-                  refs: [],
-                }),
-              );
-              window.location.hash = "#/studio";
-              onClose();
-            }}
-          >
-            <Wand2 size={15} /> 复用参数
-          </button>
-          {asset.kind === "image" && (
-            <button className="btn btn-ghost" onClick={() => onCompare(asset)}>
-              <GitCompare size={15} /> 对比参考
-            </button>
-          )}
-          {asset.kind === "image" && (
-            <button className="btn btn-ghost" onClick={() => onChangePose(asset)}>
-              <Shuffle size={15} /> 换个姿势
-            </button>
-          )}
-          {asset.kind === "image" && (
-            <a className="btn btn-ghost" href={api.assets.referenceZipUrl(asset.id)}>
-              <Archive size={15} /> 参考图 ZIP
-            </a>
-          )}
-          {asset.kind === "image" && (
-            <>
-              <button className="btn btn-soft" onClick={() => onTool("inpaint", asset)}>
-                <Brush size={15} /> 局部重绘
-              </button>
-              <button className="btn btn-soft" onClick={() => onTool("refine", asset)}>
-                <Sparkles size={15} /> 精修
-              </button>
-              <button className="btn btn-ghost" onClick={() => onUpscale(asset)}>
-                <Maximize2 size={15} /> 本地放大 2x
-              </button>
-              <button className="btn btn-ghost" onClick={() => onTool("split", asset)}>
-                <Grid2X2 size={15} /> 宫格拆分
-              </button>
-              <button className="btn btn-ghost" onClick={() => onTool("character", asset)}>
-                <UserRound size={15} /> 角色工具
-              </button>
-            </>
-          )}
-          {asset.kind === "image" && (
-            <VersionStrip
-              assetId={asset.id}
-              currentId={asset.id}
-              onSelect={onVersionSelect}
-              onCompare={onVersionCompare}
-            />
-          )}
-        </div>
-      </aside>
-    </div>
-  );
-}
-export function useModelDefaults(catalog: Catalog | null, models: Model[]) {
-  return { catalog, models };
-}
-
-
-
-

@@ -108,7 +108,9 @@ def system(conn: sqlite3.Connection = Depends(get_conn)):
         "total_bytes": usage.total,
         "data_bytes": storage_usage["total"],
         "media_bytes": storage_usage["media"],
-        "ffmpeg": shutil.which("ffmpeg") or "",
+        "ffmpeg": storage.media_tool("ffmpeg") or "",
+        "host": config.HOST,
+        "port": config.PORT,
         "library_roots": [str(path) for path in library.allowed_roots()],
         "workers": {"image": config.IMAGE_WORKERS, "video": config.VIDEO_WORKERS},
     }

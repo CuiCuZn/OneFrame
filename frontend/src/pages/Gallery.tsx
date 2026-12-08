@@ -12,6 +12,7 @@ import {
   Maximize2,
   Play,
   Search,
+  Scissors,
   Sparkles,
   Star,
   Trash2,
@@ -29,6 +30,7 @@ import GridSplitModal from "../components/GridSplitModal";
 import InpaintModal from "../components/InpaintModal";
 import RefineModal from "../components/RefineModal";
 import VersionStrip from "../components/VersionStrip";
+import VideoToolsModal from "../components/VideoToolsModal";
 import {
   Badge,
   Button,
@@ -38,11 +40,19 @@ import {
   PageHead,
 } from "../components/ui";
 
+function hasAssetRefs(asset: Asset): boolean {
+  const meta = asset.meta ?? {};
+  if (typeof meta.refs === "number") return meta.refs > 0;
+  if (Array.isArray(meta.refs_snapshot)) return meta.refs_snapshot.length > 0;
+  return false;
+}
+
 export default function Gallery() {
   const { toast } = useStore();
   const [kind, setKind] = useState("");
   const [favorite, setFavorite] = useState(false);
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [items, setItems] = useState<Asset[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -59,6 +69,12 @@ export default function Gallery() {
   const [refineAsset, setRefineAsset] = useState<Asset | null>(null);
   const [splitAsset, setSplitAsset] = useState<Asset | null>(null);
   const [characterAsset, setCharacterAsset] = useState<Asset | null>(null);
+  const [videoToolsAsset, setVideoToolsAsset] = useState<Asset | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 220);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   const load = useCallback(
     async (nextOffset = 0) => {
@@ -66,7 +82,7 @@ export default function Gallery() {
       try {
         const data = await api.assets.list({
           kind,
-          q: query,
+          q: debouncedQuery,
           favorite: favorite ? true : undefined,
           limit: 32,
           offset: nextOffset,
@@ -80,12 +96,31 @@ export default function Gallery() {
         setLoading(false);
       }
     },
-    [kind, query, favorite, toast],
+    [kind, debouncedQuery, favorite, toast],
   );
 
   useEffect(() => {
     void load(0);
   }, [load]);
+
+  const syncVideoMetadata = (asset: Asset, element: HTMLVideoElement) => {
+    const patchBody: { width?: number; height?: number; duration_ms?: number } = {};
+    if (!asset.width && element.videoWidth > 0) patchBody.width = element.videoWidth;
+    if (!asset.height && element.videoHeight > 0) patchBody.height = element.videoHeight;
+    if (!asset.duration_ms && Number.isFinite(element.duration) && element.duration > 0) {
+      patchBody.duration_ms = Math.round(element.duration * 1000);
+    }
+    if (!Object.keys(patchBody).length) return;
+    void api.assets
+      .patch(asset.id, patchBody)
+      .then((updated) => {
+        setItems((current) => current.map((row) => (row.id === updated.id ? updated : row)));
+        setDetail((current) => (current?.id === updated.id ? updated : current));
+      })
+      .catch(() => {
+        /* best effort */
+      });
+  };
 
   const toggleFavorite = async (asset: Asset) => {
     const next = !asset.favorite;
@@ -308,7 +343,15 @@ export default function Gallery() {
               <X size={18} />
             </button>
             {detail.kind === "video" ? (
-              <video src={detail.url} controls autoPlay loop playsInline poster={detail.thumb_url} />
+              <video
+                src={detail.url}
+                controls
+                autoPlay
+                loop
+                playsInline
+                poster={detail.poster_url || detail.thumb_url}
+                onLoadedMetadata={(event) => syncVideoMetadata(detail, event.currentTarget)}
+              />
             ) : (
               <img src={detail.url} alt="" />
             )}
@@ -323,6 +366,8 @@ export default function Gallery() {
                 {detail.origin === "url" && <Badge>远程</Badge>}
                 {detail.origin === "split" && <Badge>拆分</Badge>}
                 {detail.origin === "upscaled" && <Badge>放大</Badge>}
+                {detail.origin === "trimmed" && <Badge>裁剪</Badge>}
+                {detail.origin === "frame" && <Badge>抽帧</Badge>}
                 {detail.favorite && <Badge tone="accent">已收藏</Badge>}
               </div>
               <div className="kv">
@@ -358,6 +403,11 @@ export default function Gallery() {
               <Button variant="soft" icon={<Copy size={15} />} onClick={() => void reuse(detail, true)}>
                 作为参考继续改
               </Button>
+              {detail.kind === "video" && (
+                <Button variant="soft" icon={<Scissors size={15} />} onClick={() => setVideoToolsAsset(detail)}>
+                  视频工具
+                </Button>
+              )}
               {detail.kind === "image" && (
                 <Button variant="soft" icon={<Images size={15} />} onClick={() => void addToReferences(detail)}>
                   加入参考库
@@ -378,7 +428,7 @@ export default function Gallery() {
                     设为对比 A
                   </Button>
                 ))}
-              {detail.kind === "image" && (
+              {detail.kind === "image" && hasAssetRefs(detail) && (
                 <a className="btn btn-ghost" href={api.assets.referenceZipUrl(detail.id)}>
                   <Archive size={15} /> 参考图 ZIP
                 </a>
@@ -417,12 +467,15 @@ export default function Gallery() {
               assetId={detail.id}
               currentId={detail.id}
               onSelect={(item) => setDetail(item)}
-              onCompare={(item) =>
-                setCompare({
-                  left: { url: item.url, label: `v${item.version}`, kind: "asset" },
-                  right: { url: detail.url, label: `当前 v${detail.version}`, kind: "asset" },
-                  mode: "selection",
-                })
+              onCompare={
+                detail.kind === "image"
+                  ? (item) =>
+                      setCompare({
+                        left: { url: item.url, label: `v${item.version}`, kind: "asset" },
+                        right: { url: detail.url, label: `当前 v${detail.version}`, kind: "asset" },
+                        mode: "selection",
+                      })
+                  : undefined
               }
             />
           </aside>
@@ -466,6 +519,18 @@ export default function Gallery() {
         onClose={() => {
           setCharacterAsset(null);
           void load(0);
+        }}
+      />
+      <VideoToolsModal
+        open={Boolean(videoToolsAsset)}
+        asset={videoToolsAsset}
+        onClose={() => setVideoToolsAsset(null)}
+        onChanged={(updated) => {
+          void load(0);
+          if (updated) {
+            setVideoToolsAsset(updated);
+            if (detail?.id === updated.id) setDetail(updated);
+          }
         }}
       />
     </>

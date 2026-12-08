@@ -22,9 +22,10 @@ export default function MatrixModal({
   onClose: () => void;
   base: MatrixBase;
 }) {
-  const { models, toast } = useStore();
+  const { models, refreshActiveJobs, toast } = useStore();
   const [selected, setSelected] = useState<string[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [submitErrors, setSubmitErrors] = useState<{ modelId: string; modelName: string; message: string }[]>([]);
   const [busy, setBusy] = useState(false);
 
   const candidates = useMemo(
@@ -35,6 +36,7 @@ export default function MatrixModal({
   useEffect(() => {
     if (!open) return;
     setJobs([]);
+    setSubmitErrors([]);
     setSelected((current) => {
       const valid = current.filter((id) => candidates.some((model) => model.id === id));
       if (valid.length) return valid.slice(0, 4);
@@ -78,23 +80,48 @@ export default function MatrixModal({
     if (!base.prompt.trim()) return toast("先写好提示词", "error");
     if (selected.length < 2) return toast("至少选择两个模型", "error");
     setBusy(true);
+    setSubmitErrors([]);
     try {
       const matrixId = crypto.randomUUID();
       const created: Job[] = [];
+      const failed: { modelId: string; modelName: string; message: string }[] = [];
       for (const modelId of selected) {
-        const result = await api.generate({
-          ...base,
-          model_id: modelId,
-          count: 1,
-          matrix_id: matrixId,
-          source: "matrix",
-        });
-        created.push(await api.jobs.get(result.job_id));
+        const target = candidates.find((item) => item.id === modelId);
+        const maxRefs = target?.caps.max_refs ?? 0;
+        const supportsNegative = target?.caps.features.includes("negative") ?? false;
+        const supportsSeed = target?.caps.features.includes("seed") ?? false;
+        const nextParams = { ...base.params };
+        if (!supportsSeed) delete nextParams.seed;
+        try {
+          const result = await api.generate({
+            ...base,
+            negative: supportsNegative ? base.negative : "",
+            params: nextParams,
+            refs: maxRefs > 0 ? base.refs.slice(0, maxRefs) : [],
+            model_id: modelId,
+            count: 1,
+            matrix_id: matrixId,
+            source: "matrix",
+          });
+          created.push(await api.jobs.get(result.job_id));
+        } catch (error) {
+          failed.push({
+            modelId,
+            modelName: target?.name ?? modelId,
+            message: error instanceof ApiError ? error.message : "提交失败",
+          });
+        }
       }
       setJobs(created);
-      toast(`已提交 ${created.length} 个对比任务`, "success");
-    } catch (error) {
-      toast(error instanceof ApiError ? error.message : "提交失败", "error");
+      setSubmitErrors(failed);
+      if (created.length) void refreshActiveJobs();
+      if (created.length && failed.length) {
+        toast(`已提交 ${created.length} 个任务，${failed.length} 个模型提交失败`, "info");
+      } else if (created.length) {
+        toast(`已提交 ${created.length} 个对比任务`, "success");
+      } else if (failed.length) {
+        toast(failed[0].message, "error");
+      }
     } finally {
       setBusy(false);
     }
@@ -136,7 +163,7 @@ export default function MatrixModal({
         ))}
       </div>
 
-      {jobs.length > 0 && (
+      {(jobs.length > 0 || submitErrors.length > 0) && (
         <div className="matrix-grid">
           {jobs.map((job) => (
             <div className="matrix-column" key={job.id}>
@@ -166,6 +193,15 @@ export default function MatrixModal({
                   </a>
                 ))}
               </div>
+            </div>
+          ))}
+          {submitErrors.map((item) => (
+            <div className="matrix-column" key={item.modelId}>
+              <div className="matrix-head">
+                <strong>{item.modelName}</strong>
+                <Badge tone="error">提交失败</Badge>
+              </div>
+              <p className="tool-error">{item.message}</p>
             </div>
           ))}
         </div>

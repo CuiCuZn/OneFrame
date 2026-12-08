@@ -840,7 +840,7 @@ function ImportModal({
   onReclassified: (message: string) => Promise<void>;
 }) {
   const { toast } = useStore();
-  const [mode, setMode] = useState<"pose_gallery" | "folder">("pose_gallery");
+  const [mode, setMode] = useState<"pose_gallery" | "open_pose_costume" | "folder">("pose_gallery");
   const [path, setPath] = useState("");
   const [kind, setKind] = useState("other");
   const [busy, setBusy] = useState(false);
@@ -911,7 +911,14 @@ function ImportModal({
           onClick={() => setMode("pose_gallery")}
         >
           <strong>姿势图库仓库</strong>
-          <em>读取姿势 / 服装 / 人像 / 中国历代服饰索引，并关联本地深度图</em>
+          <em>读取 ai-pose-gallery-zh 姿势 / 服装 / 人像 / 历代服饰与深度图</em>
+        </button>
+        <button
+          className={`protocol-option ${mode === "open_pose_costume" ? "is-active" : ""}`}
+          onClick={() => setMode("open_pose_costume")}
+        >
+          <strong>自建服饰与姿势库</strong>
+          <em>读取 open-pose-costume 的 data/custom（男装/日常服饰/五视角姿势与深度图/人像）</em>
         </button>
         <button
           className={`protocol-option ${mode === "folder" ? "is-active" : ""}`}
@@ -927,7 +934,13 @@ function ImportModal({
           className="input"
           value={path}
           onChange={(event) => setPath(event.target.value)}
-          placeholder="D:\\refs\\ai-pose-gallery-zh"
+          placeholder={
+            mode === "open_pose_costume"
+              ? "D:\\0Z\\open-pose-costume"
+              : mode === "pose_gallery"
+                ? "D:\\0Z\\ai-pose-gallery-zh"
+                : "D:\\refs\\my-folder"
+          }
         />
       </Field>
 

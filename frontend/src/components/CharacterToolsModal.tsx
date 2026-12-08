@@ -22,6 +22,27 @@ const EXPRESSIONS = [
   { id: "serious", label: "严肃" },
 ];
 
+const SHEETS = [
+  {
+    id: "character",
+    label: "角色五视图",
+    aspect: "3:2",
+    hint: "3:2 横幅五视图：左侧正面头肩特写 + 右侧正面/左侧/右侧/背面全身；背面细节由模型推演，生成后可用「宫格拆分」或核对采纳。",
+  },
+  {
+    id: "prop",
+    label: "道具设定图",
+    aspect: "1:1",
+    hint: "纯白无缝背景单件道具设定图，清晰展示结构比例、材质与磨损细节，不含手持人物与杂物。",
+  },
+  {
+    id: "location",
+    label: "场景设定图",
+    aspect: "3:2",
+    hint: "3:2 横幅无人场景设定图，保留空间动线、出入口、固定陈设、时段与光源方向。",
+  },
+];
+
 export default function CharacterToolsModal({
   open,
   asset,
@@ -31,7 +52,7 @@ export default function CharacterToolsModal({
   asset: Asset | JobAsset | null;
   onClose: () => void;
 }) {
-  const { models, toast } = useStore();
+  const { models, refreshActiveJobs, toast } = useStore();
   const [mode, setMode] = useState<"view" | "expression" | "sheet">("view");
   const [preset, setPreset] = useState("front");
   const [modelId, setModelId] = useState("");
@@ -57,10 +78,16 @@ export default function CharacterToolsModal({
     setExtra("");
     setMode("view");
     setPreset("front");
-    if (!modelId || !candidates.some((model) => model.id === modelId)) {
-      setModelId(candidates[0]?.id ?? "");
-    }
-  }, [open, modelId, candidates]);
+  }, [open, asset?.id]);
+
+  useEffect(() => {
+    if (!open) return;
+    setModelId((current) =>
+      current && candidates.some((model) => model.id === current)
+        ? current
+        : candidates[0]?.id ?? "",
+    );
+  }, [open, candidates]);
 
   useEffect(() => {
     if (!job || !["queued", "submitting", "running"].includes(job.status)) return;
@@ -79,23 +106,28 @@ export default function CharacterToolsModal({
     };
   }, [job]);
 
+  const sheetSpec = SHEETS.find((item) => item.id === preset) ?? SHEETS[0];
+
   const submit = async () => {
     if (!asset) return;
     if (!modelId) return toast("先选择一个图像模型", "error");
     setBusy(true);
     try {
+      const params: Record<string, string | number> =
+        mode === "sheet" ? { aspect_ratio: sheetSpec.aspect } : {};
       const result = await api.generate({
         model_id: modelId,
         prompt: extra.trim(),
         negative: "",
         count: 1,
-        params: {},
-        refs: [{ asset_id: asset.id, role: "character", name: "角色源图" }],
+        params,
+        refs: [{ asset_id: asset.id, role: "character", name: "源图" }],
         tool: "character",
         options: { mode, preset, source_asset_id: asset.id },
         source: "tool:character",
       });
       setJob(await api.jobs.get(result.job_id));
+      void refreshActiveJobs();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交失败", "error");
     } finally {
@@ -109,8 +141,8 @@ export default function CharacterToolsModal({
   return (
     <Modal
       open={open}
-      title="角色一致性工具"
-      subtitle="基于同一张角色参考，生成不同视角、表情或角色设定集"
+      title="角色与资产一致性工具"
+      subtitle="基于同一张参考图，生成角色多视角/表情，或五视图角色/道具/场景设定图"
       onClose={onClose}
       width={780}
       footer={
@@ -139,27 +171,31 @@ export default function CharacterToolsModal({
               value={mode}
               onChange={(value) => {
                 setMode(value);
-                setPreset(value === "expression" ? "neutral" : "front");
+                setPreset(
+                  value === "expression"
+                    ? "neutral"
+                    : value === "sheet"
+                      ? "character"
+                      : "front",
+                );
               }}
               options={[
                 { value: "view", label: "视角" },
                 { value: "expression", label: "表情" },
-                { value: "sheet", label: "设定集" },
+                { value: "sheet", label: "设定图" },
               ]}
             />
-            {mode !== "sheet" && (
-              <div className="char-presets">
-                {(mode === "view" ? VIEWS : EXPRESSIONS).map((item) => (
-                  <button
-                    key={item.id}
-                    className={`chip ${preset === item.id ? "is-active" : ""}`}
-                    onClick={() => setPreset(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="char-presets">
+              {(mode === "view" ? VIEWS : mode === "expression" ? EXPRESSIONS : SHEETS).map((item) => (
+                <button
+                  key={item.id}
+                  className={`chip ${preset === item.id ? "is-active" : ""}`}
+                  onClick={() => setPreset(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="tool-panel">
             <span className="tool-label">补充要求（可选）</span>
@@ -180,7 +216,10 @@ export default function CharacterToolsModal({
               ))}
             </select>
             <div className="tool-hint">
-              <UserRound size={14} /> 设定集会生成一张四视图角色表，可用「宫格拆分」拆成四张。
+              <UserRound size={14} />{" "}
+              {mode === "sheet"
+                ? sheetSpec.hint
+                : "保持同一人物身份特征生成新视角或表情，结果自动按版本血缘关联。"}
             </div>
             {job && (
               <div className="tool-job">

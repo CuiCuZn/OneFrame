@@ -19,7 +19,7 @@ from .. import config, db
 from ..core import library, storage
 from ..errors import Conflict, NotFound
 from .deps import get_conn
-from .schemas import AssetPatch, SplitIn, UpscaleIn
+from .schemas import AssetPatch, CoverIn, FrameIn, SplitIn, TrimIn, UpscaleIn
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -36,6 +36,7 @@ MEDIA_TYPES = {
 
 
 def serialize(row: dict) -> dict:
+    meta = db.loads(row["meta"], {})
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -47,6 +48,7 @@ def serialize(row: dict) -> dict:
         "negative": row["negative"],
         "model_id": row["model_id"],
         "model_name": row["model_name"],
+        "channel_name": row.get("channel_name") or str(meta.get("channel") or ""),
         "params": db.loads(row["params"], {}),
         "favorite": bool(row["favorite"]),
         "tags": row["tags"],
@@ -57,9 +59,18 @@ def serialize(row: dict) -> dict:
         "tool": row.get("tool") or "",
         "version": row.get("version") or 1,
         "created_at": row["created_at"],
-        "meta": db.loads(row["meta"], {}),
+        "meta": meta,
         "url": f"/api/assets/{row['id']}/file",
-        "thumb_url": f"/api/assets/{row['id']}/file?size=thumb",
+        "thumb_url": (
+            f"/api/assets/{row['id']}/file?size=thumb&v={row['thumb_path'].rsplit('/', 1)[-1]}"
+            if row.get("thumb_path")
+            else f"/api/assets/{row['id']}/file?size=thumb"
+        ),
+        "poster_url": (
+            f"/api/assets/{row['id']}/file?size=poster&v={row['poster_path'].rsplit('/', 1)[-1]}"
+            if row.get("poster_path")
+            else ""
+        ),
         "download_url": f"/api/assets/{row['id']}/file?dl=1",
     }
 
@@ -164,8 +175,8 @@ def asset_versions(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     root = row.get("root_id") or row["id"]
     rows = db.rows(
         conn,
-        "SELECT * FROM assets WHERE root_id = ? ORDER BY version, created_at",
-        (root,),
+        "SELECT * FROM assets WHERE root_id = ? OR id = ? ORDER BY version, created_at",
+        (root, root),
     )
     if not rows:
         rows = [row]
@@ -328,11 +339,25 @@ async def import_url(
     return serialize(_asset_or_404(conn, asset_id))
 
 
-def _derived_asset(
+def _next_version(conn: sqlite3.Connection, source: dict, root: str) -> int:
+    base = int(source.get("version") or 1) if root == source["id"] else 0
+    existing = int(
+        db.scalar(
+            conn,
+            "SELECT COALESCE(MAX(version), 0) FROM assets WHERE root_id = ?",
+            (root,),
+        )
+        or 0
+    )
+    return max(existing, base) + 1
+
+
+def _insert_derived(
     conn: sqlite3.Connection,
     source: dict,
-    data: bytes,
+    record: dict,
     *,
+    kind: str,
     origin: str,
     tool: str,
     meta: dict,
@@ -340,21 +365,11 @@ def _derived_asset(
     root_id: str | None = None,
     version: int | None = None,
 ) -> dict:
-    record = storage.save_output(data, "image")
     asset_id = db.new_id()
     root = root_id or asset_id
     parent = parent_id or source["id"]
     if version is None:
-        version = int(
-            db.scalar(
-                conn,
-                "SELECT COALESCE(MAX(version), 0) + 1 FROM assets WHERE root_id = ?",
-                (root,),
-            )
-            or 1
-        )
-        if root == asset_id:
-            version = 1
+        version = _next_version(conn, source, root)
     payload = {
         **meta,
         "source_asset_id": source["id"],
@@ -365,14 +380,16 @@ def _derived_asset(
           (id, kind, path, thumb_path, width, height, duration_ms, bytes, job_id, prompt,
            negative, model_id, model_name, params, origin, meta, parent_id, root_id, tool,
            version, created_at)
-        VALUES (?, 'image', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             asset_id,
+            kind,
             record["path"],
             record.get("thumb_path"),
             record.get("width"),
             record.get("height"),
+            record.get("duration_ms"),
             record.get("bytes"),
             source.get("job_id"),
             source.get("prompt") or "",
@@ -390,6 +407,50 @@ def _derived_asset(
         ),
     )
     return serialize(_asset_or_404(conn, asset_id))
+
+
+def _derived_asset(
+    conn: sqlite3.Connection,
+    source: dict,
+    data: bytes,
+    *,
+    origin: str,
+    tool: str,
+    meta: dict,
+    parent_id: str | None = None,
+    root_id: str | None = None,
+    version: int | None = None,
+) -> dict:
+    record = storage.save_output(data, "image")
+    return _insert_derived(
+        conn,
+        source,
+        record,
+        kind="image",
+        origin=origin,
+        tool=tool,
+        meta=meta,
+        parent_id=parent_id,
+        root_id=root_id,
+        version=version,
+    )
+
+
+def _video_source(
+    conn: sqlite3.Connection, asset_id: str
+) -> tuple[dict, Path, int]:
+    source = _asset_or_404(conn, asset_id)
+    if source["kind"] != "video":
+        raise Conflict("只有视频可以使用该工具")
+    path = storage.resolve_media(source["path"])
+    if not path:
+        raise NotFound("源文件已丢失")
+    duration = int(source.get("duration_ms") or 0)
+    if not duration:
+        duration = int(storage.probe_video(path).get("duration_ms") or 0)
+    if not duration:
+        raise Conflict("无法读取视频时长")
+    return source, path, duration
 
 
 @router.post("/{asset_id}/split")
@@ -456,10 +517,7 @@ def upscale_asset(
     except ValueError as exc:
         raise Conflict(str(exc)) from exc
     root = source.get("root_id") or source["id"]
-    version = int(
-        db.scalar(conn, "SELECT COALESCE(MAX(version), 0) + 1 FROM assets WHERE root_id = ?", (root,))
-        or 1
-    )
+    version = _next_version(conn, source, root)
     return _derived_asset(
         conn,
         source,
@@ -471,6 +529,108 @@ def upscale_asset(
         root_id=root,
         version=version,
     )
+
+
+@router.post("/{asset_id}/trim")
+def trim_asset(
+    asset_id: str,
+    data: TrimIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    source, path, duration = _video_source(conn, asset_id)
+    if data.end_ms <= data.start_ms:
+        raise Conflict("结束时间必须大于开始时间")
+    if data.start_ms >= duration or data.end_ms > duration:
+        raise Conflict("裁剪范围超出视频时长")
+    if data.end_ms - data.start_ms < 200:
+        raise Conflict("裁剪片段不能短于 0.2 秒")
+    try:
+        record = storage.trim_video(path, data.start_ms, data.end_ms, data.precise)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    root = source.get("root_id") or source["id"]
+    item = _insert_derived(
+        conn,
+        source,
+        record,
+        kind="video",
+        origin="trimmed",
+        tool="trim",
+        meta={
+            "trim": {
+                "start_ms": data.start_ms,
+                "end_ms": data.end_ms,
+                "precise": data.precise,
+                "source_duration_ms": duration,
+            }
+        },
+        parent_id=source["id"],
+        root_id=root,
+    )
+    return {"item": item}
+
+
+@router.post("/{asset_id}/frames")
+def extract_frame(
+    asset_id: str,
+    data: FrameIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    source, path, duration = _video_source(conn, asset_id)
+    if data.at_ms >= duration:
+        raise Conflict("时间点超出视频时长")
+    try:
+        raw = storage.extract_frame(path, data.at_ms)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    item = _derived_asset(
+        conn,
+        source,
+        raw,
+        origin="frame",
+        tool="frame",
+        meta={"frame": {"at_ms": data.at_ms, "source_duration_ms": duration}},
+    )
+    return {"item": item}
+
+
+@router.post("/{asset_id}/cover")
+def set_cover(
+    asset_id: str,
+    data: CoverIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    source, path, duration = _video_source(conn, asset_id)
+    if data.at_ms >= duration:
+        raise Conflict("时间点超出视频时长")
+    try:
+        cover = storage.make_cover(path, data.at_ms, asset_id)
+        try:
+            thumb = storage.make_image_thumb(cover, 640)
+        except OSError:
+            cover.unlink(missing_ok=True)
+            raise
+    except (ValueError, OSError) as exc:
+        raise Conflict(str(exc) or "设置封面失败") from exc
+    poster_rel = cover.relative_to(config.DATA_DIR).as_posix()
+    thumb_rel = thumb.relative_to(config.DATA_DIR).as_posix()
+    old_poster = source.get("poster_path")
+    old_thumb = source.get("thumb_path")
+    meta = db.loads(source.get("meta"), {})
+    meta["cover"] = {"at_ms": data.at_ms}
+    try:
+        conn.execute(
+            "UPDATE assets SET poster_path = ?, thumb_path = ?, meta = ? WHERE id = ?",
+            (poster_rel, thumb_rel, db.dumps(meta), asset_id),
+        )
+    except Exception:
+        storage.delete_files(poster_rel, thumb_rel)
+        raise
+    if old_poster and old_poster != poster_rel:
+        storage.delete_files(old_poster)
+    if old_thumb and old_thumb != thumb_rel:
+        storage.delete_files(old_thumb)
+    return serialize(_asset_or_404(conn, asset_id))
 
 
 @router.get("")
@@ -528,11 +688,15 @@ def get_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
 def patch_asset(
     asset_id: str, data: AssetPatch, conn: sqlite3.Connection = Depends(get_conn)
 ):
-    _asset_or_404(conn, asset_id)
+    row = _asset_or_404(conn, asset_id)
     if data.favorite is not None:
         conn.execute("UPDATE assets SET favorite = ? WHERE id = ?", (int(data.favorite), asset_id))
     if data.tags is not None:
         conn.execute("UPDATE assets SET tags = ? WHERE id = ?", (data.tags, asset_id))
+    for field in ("width", "height", "duration_ms"):
+        incoming = getattr(data, field)
+        if incoming is not None and not (row.get(field) and int(row[field]) > 0):
+            conn.execute(f"UPDATE assets SET {field} = ? WHERE id = ?", (int(incoming), asset_id))
     return serialize(_asset_or_404(conn, asset_id))
 
 
@@ -555,7 +719,12 @@ def asset_file(
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = _asset_or_404(conn, asset_id)
-    rel = row["thumb_path"] if size == "thumb" and row["thumb_path"] else row["path"]
+    if size == "poster":
+        rel = row.get("poster_path") or row["thumb_path"] or row["path"]
+    elif size == "thumb" and row["thumb_path"]:
+        rel = row["thumb_path"]
+    else:
+        rel = row["path"]
     path = storage.resolve_media(rel) if rel else None
     if not path:
         path = storage.resolve_media(row["path"])
@@ -602,8 +771,8 @@ def upload(
             """
             INSERT INTO assets
               (id, kind, path, thumb_path, width, height, duration_ms, bytes, prompt, model_name,
-               origin, meta, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?)
+               origin, meta, root_id, version, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', '上传素材', 'upload', ?, ?, 1, ?)
             """,
             (
                 asset_id,
@@ -615,6 +784,7 @@ def upload(
                 record.get("duration_ms"),
                 record.get("bytes"),
                 db.dumps({"filename": upload_file.filename}),
+                asset_id,
                 datetime.now(UTC).isoformat(timespec="seconds"),
             ),
         )

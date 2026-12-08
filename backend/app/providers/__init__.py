@@ -70,6 +70,7 @@ def catalog() -> list[dict[str, Any]]:
                 "modalities": sorted(adapter.modalities),
                 "supports_reference": adapter.supports_reference,
                 "supports_video": adapter.supports_video,
+                "supports_mask": adapter.supports_mask,
                 "params": list(adapter.param_keys),
                 "about": adapter.about,
                 **PROTOCOL_DOCS.get(protocol, {}),

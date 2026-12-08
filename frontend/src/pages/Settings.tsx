@@ -210,7 +210,7 @@ export default function SettingsPage() {
                     <em>默认只监听本机回环地址</em>
                   </div>
                   <span className="mono faint" style={{ fontSize: 11 }}>
-                    127.0.0.1:8787
+                    {system.host ?? "127.0.0.1"}:{system.port ?? 8787}
                   </span>
                 </div>
                 <p className="hint-block">
@@ -396,7 +396,7 @@ export default function SettingsPage() {
               </div>
             </div>
             <p className="hint-block">
-              一个入口接所有图像与视频模型：渠道池、加权线路、失败切换、参考图编排与本地作品库，全部离线可控。
+              一个入口接所有图像与视频模型：多厂商密钥池、按厂商 × 模型独立调度、参考图编排与本地作品库，全部离线可控。
             </p>
             <div className="row">
               <HardDrive size={13} className="faint" />

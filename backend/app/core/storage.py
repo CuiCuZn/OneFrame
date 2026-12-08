@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,6 +45,12 @@ IMAGE_EXTS = {
     "image/webp": ".webp",
     "image/gif": ".gif",
     "image/avif": ".avif",
+}
+
+VIDEO_MIMES = {
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
 }
 
 
@@ -84,12 +91,12 @@ def make_image_thumb(source: Path, size: int = 640) -> Path:
     return target
 
 
-def video_poster(source: Path, at: float = 0.6) -> Path:
+def video_poster(source: Path, at: float = 0.6) -> Path | None:
     target = _thumb_path_for(source)
     target.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg = media_tool("ffmpeg")
     if not ffmpeg:
-        return Path()
+        return None
     command = [
         ffmpeg, "-y", "-ss", str(at), "-i", str(source), "-frames:v", "1",
         "-vf", "scale='min(640,iw)':-2", "-q:v", "3", str(target.with_suffix(".jpg")),
@@ -97,7 +104,7 @@ def video_poster(source: Path, at: float = 0.6) -> Path:
     try:
         subprocess.run(command, capture_output=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):
-        return Path()
+        return None
     jpg = target.with_suffix(".jpg")
     if not jpg.exists():
         try:
@@ -107,9 +114,9 @@ def video_poster(source: Path, at: float = 0.6) -> Path:
                 capture_output=True, timeout=60, check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            return Path()
+            return None
     if not jpg.exists():
-        return Path()
+        return None
     with Image.open(jpg) as image:
         image = image.convert("RGB")
         image.save(target, "WEBP", quality=84, method=4)
@@ -144,6 +151,118 @@ def probe_video(source: Path) -> dict[str, Any]:
     return {"duration_ms": int(duration * 1000), "width": width, "height": height}
 
 
+def _run_media(command: list[str], timeout: float, label: str) -> None:
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{label}失败：{exc}") from exc
+    if result.returncode != 0:
+        lines = (result.stderr or b"").decode("utf-8", "ignore").strip().splitlines()
+        detail = lines[-1] if lines else f"退出码 {result.returncode}"
+        raise ValueError(f"{label}失败：{detail[:200]}")
+
+
+def adopt_video_file(temp_path: Path) -> dict[str, Any]:
+    suffix = temp_path.suffix.lower()
+    if suffix not in VIDEO_MIMES:
+        suffix = ".mp4"
+    folder = _month_dir(config.MEDIA_DIR)
+    target = folder / f"{datetime.now(UTC):%d}-{uuid.uuid4().hex[:12]}{suffix}"
+    shutil.move(str(temp_path), target)
+    record: dict[str, Any] = {
+        "path": target.relative_to(config.DATA_DIR).as_posix(),
+        "bytes": target.stat().st_size,
+        "mime": VIDEO_MIMES[suffix],
+        "width": None,
+        "height": None,
+        "duration_ms": None,
+        "thumb_path": None,
+    }
+    info = probe_video(target)
+    record.update({k: v for k, v in info.items() if v})
+    poster = video_poster(target)
+    if poster and poster.is_file():
+        record["thumb_path"] = poster.relative_to(config.DATA_DIR).as_posix()
+    return record
+
+
+def trim_video(source: Path, start_ms: int, end_ms: int, precise: bool = False) -> dict[str, Any]:
+    ffmpeg = media_tool("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("本机缺少 ffmpeg，无法裁剪视频")
+    seconds = (end_ms - start_ms) / 1000
+    suffix = ".mp4" if precise else source.suffix.lower()
+    if suffix not in VIDEO_MIMES:
+        suffix = ".mp4"
+    workdir = Path(tempfile.mkdtemp(prefix="oneframe-trim-", dir=config.DATA_DIR))
+    target = workdir / f"clip{suffix}"
+    try:
+        start = f"{start_ms / 1000:.3f}"
+        duration = f"{seconds:.3f}"
+        if precise:
+            command = [
+                ffmpeg, "-y", "-i", str(source), "-ss", start, "-t", duration,
+                "-map", "0:v:0", "-map", "0:a?", "-c:v", "libx264",
+                "-preset", "veryfast", "-crf", "20", "-c:a", "aac",
+                "-movflags", "+faststart", str(target),
+            ]
+        else:
+            command = [
+                ffmpeg, "-y", "-ss", start, "-i", str(source), "-t", duration,
+                "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
+                "-avoid_negative_ts", "make_zero", str(target),
+            ]
+        _run_media(command, max(60.0, seconds * 3), "裁剪视频")
+        if not target.exists() or target.stat().st_size == 0:
+            raise ValueError("裁剪没有产生有效文件，请调整时间范围")
+        if target.stat().st_size > config.MAX_ASSET_BYTES:
+            raise ValueError("裁剪结果超过单文件上限，请缩短片段")
+        return adopt_video_file(target)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def extract_frame(source: Path, at_ms: int) -> bytes:
+    ffmpeg = media_tool("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("本机缺少 ffmpeg，无法抽帧")
+    workdir = Path(tempfile.mkdtemp(prefix="oneframe-frame-", dir=config.DATA_DIR))
+    target = workdir / "frame.jpg"
+    try:
+        command = [
+            ffmpeg, "-y", "-ss", f"{at_ms / 1000:.3f}", "-i", str(source),
+            "-frames:v", "1", "-q:v", "2", str(target),
+        ]
+        _run_media(command, 60, "抽取画面")
+        if not target.exists() or target.stat().st_size == 0:
+            raise ValueError("该时间点没有抽到画面，请换一个时间点")
+        return target.read_bytes()
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def make_cover(source: Path, at_ms: int, asset_id: str) -> Path:
+    ffmpeg = media_tool("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("本机缺少 ffmpeg，无法设置封面")
+    folder = config.MEDIA_DIR / "covers"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{asset_id[:8]}-{at_ms}-{uuid.uuid4().hex[:6]}.jpg"
+    command = [
+        ffmpeg, "-y", "-ss", f"{at_ms / 1000:.3f}", "-i", str(source),
+        "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", "-q:v", "2", str(target),
+    ]
+    try:
+        _run_media(command, 60, "设置封面")
+    except ValueError:
+        target.unlink(missing_ok=True)
+        raise
+    if not target.exists() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
+        raise ValueError("该时间点没有可用画面，请换一个时间点")
+    return target
+
+
 def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, Any]:
     mime = mime or sniff_mime(data)
     if kind == "image" and not mime.startswith("image/"):
@@ -175,7 +294,7 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
         info = probe_video(path)
         record.update({k: v for k, v in info.items() if v})
         poster = video_poster(path)
-        if poster and poster.exists():
+        if poster and poster.is_file():
             record["thumb_path"] = poster.relative_to(config.DATA_DIR).as_posix()
     return record
 
@@ -210,7 +329,7 @@ def save_upload(filename: str, data: bytes, mime: str | None = None) -> dict[str
         info = probe_video(path)
         record.update({k: v for k, v in info.items() if v})
         poster = video_poster(path)
-        if poster and poster.exists():
+        if poster and poster.is_file():
             record["thumb_path"] = poster.relative_to(config.DATA_DIR).as_posix()
     return record
 

@@ -12,7 +12,7 @@ interface Props {
 }
 
 export default function CostumeExtractModal({ open, onClose, onUse }: Props) {
-  const { models, toast } = useStore();
+  const { models, refreshActiveJobs, toast } = useStore();
   const [source, setSource] = useState<Asset | null>(null);
   const [modelId, setModelId] = useState("");
   const [extra, setExtra] = useState("");
@@ -95,6 +95,7 @@ export default function CostumeExtractModal({ open, onClose, onUse }: Props) {
         source: "tool:extract_costume",
       });
       setJob(await api.jobs.get(result.job_id));
+      void refreshActiveJobs();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交失败", "error");
     } finally {

@@ -66,16 +66,22 @@ function stamp(value: string | null): string {
 }
 
 export default function Records() {
-  const { toast } = useStore();
+  const { refreshActiveJobs, toast } = useStore();
   const [status, setStatus] = useState("");
   const [modality, setModality] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [items, setItems] = useState<Job[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<Job | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query), 220);
+    return () => window.clearTimeout(timer);
+  }, [query]);
 
   const load = useCallback(
     async (nextOffset = 0, silent = false) => {
@@ -84,7 +90,7 @@ export default function Records() {
         const data = await api.jobs.list({
           status,
           modality,
-          q: query,
+          q: debouncedQuery,
           limit: PAGE_SIZE,
           offset: nextOffset,
         });
@@ -105,7 +111,7 @@ export default function Records() {
         if (!silent) setLoading(false);
       }
     },
-    [status, modality, query, toast],
+    [status, modality, debouncedQuery, toast],
   );
 
   useEffect(() => {
@@ -122,19 +128,27 @@ export default function Records() {
     }
   };
 
-  const act = async (action: "cancel" | "retry" | "delete") => {
+  const act = async (action: "cancel" | "retry" | "resume" | "delete") => {
     if (!detail) return;
     setDetailBusy(true);
     try {
       if (action === "cancel") await api.jobs.cancel(detail.id);
       if (action === "retry") await api.jobs.retry(detail.id);
+      if (action === "resume") await api.jobs.resume(detail.id);
       if (action === "delete") await api.jobs.remove(detail.id);
       toast(
-        action === "cancel" ? "已请求取消" : action === "retry" ? "已重新排队" : "记录已删除",
+        action === "cancel"
+          ? "已请求取消"
+          : action === "resume"
+            ? "已恢复上游状态查询"
+            : action === "retry"
+              ? "已重新排队"
+              : "记录已删除",
         "success",
       );
       if (action === "delete") setDetail(null);
       await load(0, true);
+      void refreshActiveJobs();
       if (action !== "delete") {
         setDetail(await api.jobs.get(detail.id).catch(() => null));
       }
@@ -281,9 +295,14 @@ export default function Records() {
                   取消任务
                 </Button>
               ) : null}
+              {detail.can_resume ? (
+                <Button variant="primary" icon={<RefreshCw size={15} />} loading={detailBusy} onClick={() => void act("resume")}>
+                  恢复查询
+                </Button>
+              ) : null}
               {["failed", "canceled", "uncertain"].includes(detail.status) ? (
                 <Button variant="soft" icon={<RotateCcw size={15} />} loading={detailBusy} onClick={() => void act("retry")}>
-                  重试
+                  {detail.status === "uncertain" ? "重新提交" : "重试"}
                 </Button>
               ) : null}
               {!isActive(detail.status) ? (

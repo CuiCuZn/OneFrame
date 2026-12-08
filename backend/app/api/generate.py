@@ -14,6 +14,7 @@ from ..core import prompt as prompt_engine
 from ..core import router as routing
 from ..core import storage, tools
 from ..errors import Conflict, Unsupported
+from ..providers import RefImage
 from ..providers import catalog as protocol_catalog
 from .deps import get_conn
 from .schemas import CompileIn, GenerateIn
@@ -24,7 +25,7 @@ SIZES = [
     "1024x1024", "1024x1536", "1536x1024", "1280x720", "720x1280",
     "1920x1080", "1080x1920", "2048x2048", "2560x1440", "1440x2560",
 ]
-ASPECTS = ["1:1", "4:3", "3:4", "16:9", "9:16"]
+ASPECTS = ["1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16"]
 DURATIONS = [4, 5, 6, 8, 10, 12]
 RESOLUTIONS = ["480p", "720p", "1080p"]
 
@@ -111,24 +112,31 @@ def generate(data: GenerateIn, conn: sqlite3.Connection = Depends(get_conn)):
         raise Conflict("请先填写提示词")
 
     job_id = db.new_id()
-    mask_path = None
+    mask_bytes: bytes | None = None
     if data.mask:
         if tool != "inpaint":
             raise Conflict("只有局部重绘支持蒙版")
-        mask_path = storage.save_mask(_decode_mask(data.mask), job_id)
+        mask_bytes = _decode_mask(data.mask)
 
     style = prompt_engine.STYLE_BY_ID.get(data.style) if not tool else None
     if style and style.get("zh") and style["zh"] not in prompt_text:
         prompt_text = f"{prompt_text}\n风格：{style['zh']}"
+    check_refs = [
+        RefImage(name=ref.get("name") or "reference", role=ref.get("role") or "reference")
+        for ref in refs_payload
+    ]
+    check_mask = RefImage(name="mask", mime="image/png", role="mask") if mask_bytes else None
     req = routing.build_request(
         upstream_model=model["upstream_model"],
         prompt=prompt_text,
         negative=data.negative.strip(),
-        refs=[],
+        refs=check_refs,
         count=count,
         params=data.params,
+        mask=check_mask,
     )
     routing.check(conn, model, req)
+    mask_path = storage.save_mask(mask_bytes, job_id) if mask_bytes else None
     estimate = routing.estimate(model, req)
     target = routing.target(model)
     snapshot: dict[str, Any] = {

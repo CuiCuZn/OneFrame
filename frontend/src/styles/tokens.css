@@ -1,0 +1,165 @@
+/* ============================================================
+   一格 OneFrame · design system
+   Neutral graphite studio, ember accent, generated media first.
+   ============================================================ */
+
+:root {
+  --bg: #08090b;
+  --bg-soft: #0b0d10;
+  --panel: #101317;
+  --panel-2: #14181d;
+  --panel-3: #191e24;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.14);
+  --text: #eeece7;
+  --text-2: #c8c6c0;
+  --muted: #93999f;
+  --faint: #6c7278;
+  --accent: #ff7a45;
+  --accent-2: #ffa06b;
+  --accent-soft: rgba(255, 122, 69, 0.12);
+  --accent-line: rgba(255, 122, 69, 0.38);
+  --ok: #6bd39a;
+  --warn: #f3c577;
+  --err: #ff6f6f;
+  --info: #7cc4ff;
+  --fill-1: rgba(255, 255, 255, 0.025);
+  --fill-2: rgba(255, 255, 255, 0.05);
+  --fill-3: rgba(255, 255, 255, 0.085);
+  --fill-4: rgba(255, 255, 255, 0.14);
+  --input-bg: #0f1216;
+  --menu-bg: #15181d;
+  --modal-bg: #15181d;
+  --topbar-bg: rgba(12, 14, 17, 0.8);
+  --toast-bg: rgba(15, 18, 22, 0.96);
+  --lb-bg: rgba(10, 12, 15, 0.94);
+  --scrim: rgba(6, 7, 9, 0.7);
+  --code-bg: rgba(0, 0, 0, 0.25);
+  --thumb-bg: #0f1216;
+  --stage-soft: #0a0c0f;
+  --glow-neutral: var(--glow-neutral);
+  --danger-text: #ff9d9d;
+  --seg-active-bg: #1f242b;
+  --seg-active-shadow: 0 1px 0 var(--fill-2) inset;
+  --radius-lg: 20px;
+  --radius: 16px;
+  --radius-sm: 11px;
+  --shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  --font: "Inter", "Noto Sans SC", "HarmonyOS Sans SC", "Microsoft YaHei UI",
+    "PingFang SC", system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #f4f3ee;
+  --bg-soft: #fbfaf6;
+  --panel: #ffffff;
+  --panel-2: #f7f6f1;
+  --panel-3: #edece5;
+  --line: rgba(28, 26, 21, 0.105);
+  --line-strong: rgba(28, 26, 21, 0.2);
+  --text: #1b1c1f;
+  --text-2: #3a3d42;
+  --muted: #64676e;
+  --faint: #8b8e94;
+  --accent: #d9531f;
+  --accent-2: #b8451a;
+  --accent-soft: rgba(217, 83, 31, 0.1);
+  --accent-line: rgba(217, 83, 31, 0.34);
+  --ok: #2c8a58;
+  --warn: #a16207;
+  --err: #c0392b;
+  --info: #2563a8;
+  --fill-1: rgba(28, 26, 21, 0.035);
+  --fill-2: rgba(28, 26, 21, 0.055);
+  --fill-3: rgba(28, 26, 21, 0.09);
+  --fill-4: rgba(28, 26, 21, 0.17);
+  --input-bg: #ffffff;
+  --menu-bg: #ffffff;
+  --modal-bg: #ffffff;
+  --topbar-bg: rgba(250, 249, 245, 0.84);
+  --toast-bg: rgba(255, 255, 255, 0.98);
+  --lb-bg: rgba(247, 246, 242, 0.97);
+  --scrim: rgba(38, 35, 29, 0.34);
+  --code-bg: rgba(28, 26, 21, 0.05);
+  --thumb-bg: #eceae3;
+  --stage-soft: #e7e5dd;
+  --glow-neutral: rgba(28, 26, 21, 0.025);
+  --danger-text: #b3342f;
+  --seg-active-bg: #ffffff;
+  --seg-active-shadow: 0 2px 6px rgba(40, 35, 25, 0.09);
+  --shadow: 0 24px 70px rgba(45, 38, 25, 0.16);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(900px 520px at 12% -8%, rgba(255, 122, 69, 0.09), transparent 60%),
+    radial-gradient(800px 600px at 100% 0%, rgba(110, 145, 255, 0.055), transparent 62%),
+    radial-gradient(700px 500px at 50% 110%, var(--glow-neutral), transparent 60%);
+  z-index: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: rgba(255, 122, 69, 0.32);
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--fill-4);
+  border-radius: 99px;
+  border: 2px solid var(--bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+}
+

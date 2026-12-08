@@ -36,6 +36,12 @@ GALLERY_REMOTE_FILES: tuple[str, ...] = (
     "costume-anime-zh.json",
 )
 GALLERY_TITLE_KEYS = {"pose": "姿势名称", "costume": "服装名称", "portrait": "标题"}
+OPC_CUSTOM_FILES: tuple[tuple[str, str], ...] = (
+    ("pose", "pose.json"),
+    ("costume", "costume.json"),
+    ("portrait", "character.json"),
+)
+OPC_HAIR_MAP = {"short": "短发", "medium": "中发", "long": "长发"}
 
 
 def allowed_roots() -> list[Path]:
@@ -436,6 +442,218 @@ def import_pose_gallery(root: str) -> dict[str, Any]:
     }
 
 
+def _opc_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return str(value.get("zh") or value.get("en") or "").strip()
+    return str(value or "").strip()
+
+
+def _opc_bilingual(value: Any) -> str:
+    if isinstance(value, dict):
+        parts = [str(value.get("zh") or "").strip(), str(value.get("en") or "").strip()]
+        return " ".join(part for part in parts if part)
+    return str(value or "").strip()
+
+
+def _opc_resolve_asset(base: Path, rel: str | None) -> Path | None:
+    if not rel:
+        return None
+    raw = str(rel).strip().lstrip("/")
+    if not raw or raw.startswith(("http://", "https://")):
+        return None
+    for candidate in (base / "public" / raw, base / raw):
+        resolved = candidate.resolve()
+        if resolved.is_file() and is_allowed(resolved):
+            return resolved
+    return None
+
+
+def _opc_to_taxonomy_entry(kind: str, entry: dict[str, Any], variant: dict[str, Any]) -> dict[str, Any]:
+    title_zh = _opc_text(entry.get("title")) or str(entry.get("code") or entry.get("id") or "")
+    category_zh = _opc_text(entry.get("category"))
+    series_zh = _opc_text(entry.get("series"))
+    view_zh = _opc_text(variant.get("label"))
+    tag_labels = [
+        _opc_text(tag)
+        for tag in (entry.get("tags") or [])
+        if _opc_text(tag)
+    ]
+    keywords = " ".join(
+        part
+        for part in (
+            _opc_bilingual(entry.get("keywords")),
+            _opc_bilingual(entry.get("title")),
+            _opc_bilingual(entry.get("series")),
+            _opc_bilingual(entry.get("category")),
+            str(entry.get("code") or ""),
+            " ".join(tag_labels),
+        )
+        if part
+    )
+    if kind == "pose":
+        return {
+            "id": variant.get("id") or entry.get("id"),
+            "体系": series_zh or "自建姿势",
+            "分类": category_zh or "其他",
+            "角度": view_zh,
+            "姿势名称": f"{title_zh} · {view_zh}" if view_zh else title_zh,
+            "姿势编号": str(entry.get("code") or entry.get("id") or ""),
+            "关键词": keywords,
+        }
+    if kind == "costume":
+        style = category_zh or series_zh or "自建穿搭"
+        if entry.get("extended") and style not in taxonomy.NSFW_COSTUME_STYLES:
+            style = "性感穿搭"
+        return {
+            "id": variant.get("id") or entry.get("id"),
+            "分类": style,
+            "服装名称": title_zh,
+            "标签": tag_labels,
+            "关键词": keywords,
+            "视角": view_zh if view_zh and view_zh != "正面" else "",
+        }
+    portrait = entry.get("portrait") or {}
+    section = "正脸参考" if portrait.get("section", "face") == "face" else "造型氛围"
+    hair = OPC_HAIR_MAP.get(str(portrait.get("hair") or "").lower(), "")
+    return {
+        "id": variant.get("id") or entry.get("id"),
+        "分区": section,
+        "发长": hair,
+        "发型名称": series_zh or "自建人像",
+        "标题": f"{title_zh} {keywords}".strip(),
+    }
+
+
+def import_open_pose_costume(root: str) -> dict[str, Any]:
+    """Adopt custom extensions from an open-pose-costume checkout in place.
+
+    Only indexes ``data/custom/*.json`` (pointing at ``public/custom/``) so it
+    never duplicates the mirrored ``ai-pose-gallery-zh`` dataset under ``data/source/``.
+    """
+
+    base = resolve_allowed(root)
+    custom_dir = base / "data" / "custom"
+    if not custom_dir.exists():
+        raise FileNotFoundError(
+            "没有找到 data/custom/ 目录，请选择 open-pose-costume 仓库根目录"
+        )
+
+    added = updated = scanned = skipped_missing = depth_added = 0
+    sources: dict[str, int] = {}
+    source_id = f"open-pose-costume:{base}"
+
+    with db.connect() as conn:
+        for kind, filename in OPC_CUSTOM_FILES:
+            entries = _load_json(custom_dir / filename)
+            for entry in entries:
+                entry_id = str(entry.get("id") or "").strip()
+                variants = entry.get("variants") or []
+                if not isinstance(variants, list) or not variants:
+                    continue
+                for variant in variants:
+                    if not isinstance(variant, dict):
+                        continue
+                    scanned += 1
+                    sources[kind] = sources.get(kind, 0) + 1
+                    variant_id = str(variant.get("id") or entry_id).strip()
+                    image_path = _opc_resolve_asset(
+                        base, variant.get("original") or variant.get("image")
+                    )
+                    if not image_path:
+                        skipped_missing += 1
+                        continue
+                    thumb_path = _opc_resolve_asset(base, variant.get("thumbnail"))
+                    if thumb_path:
+                        thumb_value: str | None = str(thumb_path)
+                    else:
+                        computed = _thumb(image_path)
+                        thumb_value = str(config.DATA_DIR / computed) if computed else None
+
+                    depth_path = depth_thumb = None
+                    depth_info = variant.get("depth")
+                    if kind == "pose" and isinstance(depth_info, dict):
+                        depth_path = _opc_resolve_asset(
+                            base, depth_info.get("original") or depth_info.get("image")
+                        )
+                        depth_thumb = _opc_resolve_asset(base, depth_info.get("thumbnail"))
+                        if depth_path:
+                            depth_added += 1
+
+                    tax_entry = _opc_to_taxonomy_entry(kind, entry, variant)
+                    classification = taxonomy.classify_entry(kind, tax_entry)
+                    if entry.get("extended") or _opc_text(entry.get("category")) == "内衣":
+                        classification.nsfw = True
+                    # Include bilingual keywords and tags in search text for all kinds.
+                    extra_search = " ".join(
+                        part
+                        for part in (
+                            _opc_bilingual(entry.get("keywords")),
+                            _opc_bilingual(entry.get("title")),
+                            str(entry.get("code") or ""),
+                            " ".join(_opc_text(t) for t in (entry.get("tags") or [])),
+                        )
+                        if part
+                    ).lower()
+                    if extra_search:
+                        classification.search_text = f"{classification.search_text} {extra_search}".strip()[:2000]
+
+                    title_zh = _opc_text(entry.get("title")) or str(entry.get("code") or variant_id)
+                    view_zh = _opc_text(variant.get("label"))
+                    display_title = (
+                        f"{title_zh} · {view_zh}"
+                        if kind == "pose" and view_zh
+                        else title_zh
+                    )
+                    provenance = variant.get("provenance") if isinstance(variant.get("provenance"), dict) else {}
+                    external_id = f"{kind}:{variant_id}"
+                    item = {
+                        "source": source_id,
+                        "external_id": external_id,
+                        "kind": kind,
+                        "title": display_title,
+                        "subtitle": str(entry.get("code") or entry_id),
+                        **_classification_fields(classification),
+                        "image_path": str(image_path),
+                        "thumb_path": thumb_value,
+                        "depth_path": str(depth_path) if depth_path else None,
+                        "depth_thumb_path": str(depth_thumb) if depth_thumb else None,
+                        "has_depth": bool(depth_path),
+                        "group_key": f"opc:{kind}:{entry_id}",
+                        "variant_label": view_zh,
+                        "width": provenance.get("width") or None,
+                        "height": provenance.get("height") or None,
+                        "meta": {
+                            "code": entry.get("code"),
+                            "series": _opc_text(entry.get("series")),
+                            "angle": view_zh,
+                            "tags": [_opc_text(t) for t in (entry.get("tags") or []) if _opc_text(t)],
+                            "keywords": _opc_bilingual(entry.get("keywords")),
+                            "source_repo": "hongye007/open-pose-costume",
+                        },
+                    }
+                    exists = db.one(
+                        conn,
+                        "SELECT id FROM library_items WHERE source = ? AND external_id = ?",
+                        (source_id, external_id),
+                    )
+                    if exists:
+                        _update_variant_fields(conn, exists["id"], item)
+                        updated += 1
+                    else:
+                        added += int(bool(_insert(conn, item)))
+
+    return {
+        "added": added,
+        "updated": updated,
+        "scanned": scanned,
+        "skipped_remote": 0,
+        "skipped_missing": skipped_missing,
+        "depth_added": depth_added,
+        "sources": sources,
+        "root": str(base),
+    }
+
+
 def add_uploaded(
     conn: sqlite3.Connection,
     *,
@@ -633,7 +851,6 @@ def random_item(
         kind=kind,
         query=query,
         selected=facets,
-        exclude=exclude,
         include_nsfw=include_nsfw,
     )
     if category:
@@ -909,28 +1126,42 @@ def _source_entries(rows: list[dict]) -> dict[str, dict[str, dict]]:
 
     cache: dict[str, dict[str, dict]] = {}
     for source in {row["source"] for row in rows}:
-        if not source.startswith("pose-gallery:"):
-            continue
-        base = Path(source.removeprefix("pose-gallery:"))
-        data_dir = base / "data"
-        if not data_dir.exists():
-            continue
-        mapping: dict[str, dict] = {}
-        for kind, filename in GALLERY_FILES:
-            for entry in _load_json(data_dir / filename):
-                if not entry.get("id"):
-                    continue
-                if filename == "costume-shisei-zh.json":
-                    for view in _shisei_views(entry):
-                        mapping[f"costume-view:{entry['id']}:{view.get('id')}"] = {
-                            **entry,
-                            "服装名称": f"{entry.get('服装名称') or entry.get('id')} · {view.get('label') or ''}".strip(" ·"),
-                            "视角": view.get("label") or "",
-                            "id": f"{entry['id']}:{view.get('id')}",
-                        }
-                else:
-                    mapping[f"{kind}:{entry['id']}"] = entry
-        cache[source] = mapping
+        if source.startswith("pose-gallery:"):
+            base = Path(source.removeprefix("pose-gallery:"))
+            data_dir = base / "data"
+            if not data_dir.exists():
+                continue
+            mapping: dict[str, dict] = {}
+            for kind, filename in GALLERY_FILES:
+                for entry in _load_json(data_dir / filename):
+                    if not entry.get("id"):
+                        continue
+                    if filename == "costume-shisei-zh.json":
+                        for view in _shisei_views(entry):
+                            mapping[f"costume-view:{entry['id']}:{view.get('id')}"] = {
+                                **entry,
+                                "服装名称": f"{entry.get('服装名称') or entry.get('id')} · {view.get('label') or ''}".strip(" ·"),
+                                "视角": view.get("label") or "",
+                                "id": f"{entry['id']}:{view.get('id')}",
+                            }
+                    else:
+                        mapping[f"{kind}:{entry['id']}"] = entry
+            cache[source] = mapping
+        elif source.startswith("open-pose-costume:"):
+            base = Path(source.removeprefix("open-pose-costume:"))
+            custom_dir = base / "data" / "custom"
+            if not custom_dir.exists():
+                continue
+            mapping = {}
+            for kind, filename in OPC_CUSTOM_FILES:
+                for entry in _load_json(custom_dir / filename):
+                    for variant in entry.get("variants") or []:
+                        if not isinstance(variant, dict):
+                            continue
+                        vid = str(variant.get("id") or entry.get("id") or "").strip()
+                        if vid:
+                            mapping[f"{kind}:{vid}"] = _opc_to_taxonomy_entry(kind, entry, variant)
+            cache[source] = mapping
     return cache
 
 
@@ -1149,6 +1380,7 @@ __all__ = [
     "facets",
     "file_for",
     "import_folder",
+    "import_open_pose_costume",
     "import_pose_gallery",
     "item_facets",
     "item_variants",

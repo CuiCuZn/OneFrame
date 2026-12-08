@@ -42,17 +42,40 @@ CHARACTER_EXPRESSIONS = {
     "serious": "serious and focused, lips naturally closed, steady gaze",
 }
 
-CHARACTER_SHEET_PROMPT = """Create a single character turnaround sheet of the same person from the attached reference.
-Show four full-body views in one image, left to right: front, three-quarter, side and back.
-Keep identity, face shape, features, hairstyle, hair color, skin tone, body proportions and outfit identical across all four views.
-Neutral expression, clean solid background, even studio lighting, no text, no labels, no watermark."""
+CHARACTER_SHEET_PROMPT = """Create a single horizontal five-view character reference sheet (3:2 composition) of the same person from the attached reference, with exactly five views on a pure seamless white background.
+On the left side, place a front-facing head-and-shoulders close-up portrait with complete head and chin, clearly showing facial features, hairline and collar.
+Across the remaining right space, arrange four full-body standing views left to right: front view, strict left profile (facing left), strict right profile (facing right) and back view, preserving asymmetric garment details on each side.
+All five views must depict the exact same person, identity, face shape, hairstyle, hair color, skin tone, body proportions and outfit.
+All four full-body views are eye-level, natural standing pose, consistent height aligned head-to-toe with clean margin around headwear and shoes, soft even studio lighting.
+Show only the person and worn attire: no story action, no extra people, no scene background, no loose props, no text, no labels, no gridlines and no watermark."""
+
+PROP_SHEET_PROMPT = """Create a single standalone prop design sheet of the subject from the attached reference on a pure seamless white background.
+Show only the prop itself and its inherent parts, complete and centered with clean surrounding margin, from the clearest structural angle to reveal proportions, materials, surface texture and wear details.
+Soft even studio lighting. Do not include hands, any holder or character, decorative accompaniments, scene background, text, labels or watermarks."""
+
+LOCATION_SHEET_PROMPT = """Create a single unmanned location design sheet based on the attached reference, presenting the complete space layout, circulation paths, entrances/exits, fixed furnishings and key landmarks.
+Keep the time of day, weather, architectural materials and light direction consistent, with the primary landmark framed inside the central safe area.
+Do not include people, story action, foreground hero props, split collages, text, labels or watermarks."""
+
+SHEET_PROMPTS = {
+    "character": CHARACTER_SHEET_PROMPT,
+    "five_view": CHARACTER_SHEET_PROMPT,
+    "prop": PROP_SHEET_PROMPT,
+    "location": LOCATION_SHEET_PROMPT,
+}
 
 
 def character_prompt(options: dict[str, Any]) -> str:
     mode = str(options.get("mode") or "view")
-    preset = str(options.get("preset") or "front")
+    preset = str(options.get("preset") or ("character" if mode == "sheet" else "front"))
     if mode == "sheet":
-        return CHARACTER_SHEET_PROMPT
+        # Backward compatibility: earlier clients sent preset="front" in sheet mode.
+        if preset in ("", "front"):
+            preset = "character"
+        sheet = SHEET_PROMPTS.get(preset)
+        if not sheet:
+            raise Unsupported("不支持的设定图类型")
+        return sheet
     if mode == "view":
         view = CHARACTER_VIEWS.get(preset)
         if not view:

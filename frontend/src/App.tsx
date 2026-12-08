@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Activity,
   Aperture,
@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { ROUTES, useHashRoute } from "./lib/hooks";
 import { useStore } from "./lib/store";
-import { api } from "./lib/api";
 import { Button, IconButton, ToastHost } from "./components/ui";
 import TaskCenter from "./components/TaskCenter";
 import Studio from "./pages/Studio";
@@ -40,27 +39,9 @@ const ICONS: Record<string, typeof Sparkles> = {
 
 export default function App() {
   const [route, navigate] = useHashRoute();
-  const { loading, error, models, channels, refresh, resolvedTheme, setTheme } = useStore();
-  const [active, setActive] = useState(0);
+  const { loading, error, models, channels, activeJobCount, refresh, resolvedTheme, setTheme } = useStore();
   const [taskOpen, setTaskOpen] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    const tick = async () => {
-      try {
-        const data = await api.jobs.list({ status: "active", limit: 50 });
-        if (alive) setActive(data.total);
-      } catch {
-        /* offline */
-      }
-    };
-    void tick();
-    const timer = window.setInterval(tick, 3000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, []);
+  const active = activeJobCount;
 
   const meta = ROUTES.find((item) => item.id === route) ?? ROUTES[0];
   const realChannels = channels.filter((channel) => channel.protocol !== "mock").length;

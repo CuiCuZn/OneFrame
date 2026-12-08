@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import defaultdict
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 
 from .. import db
-from ..core import worker
+from ..core import storage, worker
 from ..errors import Conflict, NotFound
 from .deps import get_conn
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
 TERMINAL = ("succeeded", "failed", "canceled", "uncertain")
+
+JOB_ASSET_COLUMNS = (
+    "id, job_id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes, "
+    "favorite, tags, prompt, negative, model_name, params, meta, parent_id, root_id, tool, "
+    "version, created_at"
+)
 
 
 def duration_ms(row: dict) -> int | None:
@@ -29,30 +36,42 @@ def duration_ms(row: dict) -> int | None:
     return max(0, int(seconds * 1000))
 
 
-def serialize_job(conn: sqlite3.Connection, row: dict, detail: bool = False) -> dict:
-    assets = db.rows(
-        conn,
-        "SELECT id, kind, path, thumb_path, width, height, duration_ms, bytes, favorite, tags, "
-        "prompt, negative, model_name, params, created_at "
-        "FROM assets WHERE job_id = ? ORDER BY created_at",
-        (row["id"],),
+def _format_job_asset(asset: dict) -> dict:
+    item = dict(asset)
+    thumb_path = item.pop("thumb_path", None)
+    poster_path = item.pop("poster_path", None)
+    item.pop("path", None)
+    item.pop("job_id", None)
+    item["url"] = f"/api/assets/{item['id']}/file"
+    item["thumb_url"] = (
+        f"/api/assets/{item['id']}/file?size=thumb&v={thumb_path.rsplit('/', 1)[-1]}"
+        if thumb_path
+        else f"/api/assets/{item['id']}/file?size=thumb"
     )
-    for asset in assets:
-        asset["url"] = f"/api/assets/{asset['id']}/file"
-        asset["thumb_url"] = f"/api/assets/{asset['id']}/file?size=thumb"
-        asset["download_url"] = f"/api/assets/{asset['id']}/file?dl=1"
-        asset["params"] = db.loads(asset.get("params"), {})
-        asset.pop("path", None)
-        asset.pop("thumb_path", None)
-    channel_name = row.get("channel_name") or ""
-    if not channel_name:
-        req = db.loads(row.get("request"), {})
-        channel_name = req.get("channel_name", "")
-    if not channel_name and row.get("channel_id"):
-        ch = db.one(conn, "SELECT name FROM channels WHERE id = ?", (row["channel_id"],))
-        if ch:
-            channel_name = ch["name"]
+    item["poster_url"] = (
+        f"/api/assets/{item['id']}/file?size=poster&v={poster_path.rsplit('/', 1)[-1]}"
+        if poster_path
+        else ""
+    )
+    item["download_url"] = f"/api/assets/{item['id']}/file?dl=1"
+    item["params"] = db.loads(item.get("params"), {})
+    item["meta"] = db.loads(item.get("meta"), {})
+    return item
 
+
+def _build_job(
+    row: dict,
+    assets: list[dict],
+    channel_names: dict[str, str],
+    *,
+    detail: bool = False,
+) -> dict:
+    req = db.loads(row.get("request"), {})
+    channel_name = (
+        row.get("channel_name")
+        or req.get("channel_name", "")
+        or channel_names.get(row.get("channel_id") or "", "")
+    )
     data = {
         "id": row["id"],
         "model_id": row["model_id"],
@@ -71,15 +90,70 @@ def serialize_job(conn: sqlite3.Connection, row: dict, detail: bool = False) -> 
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
         "duration_ms": duration_ms(row),
-        "prompt": db.loads(row["request"], {}).get("prompt", ""),
+        "prompt": req.get("prompt", ""),
         "canceled": bool(row["canceled"]),
+        "can_resume": bool(row["status"] == "uncertain" and row.get("upstream_job_id")),
         "assets": assets,
         "asset_count": len(assets),
     }
     if detail:
-        data["request"] = db.loads(row["request"], {})
+        data["request"] = req
         data["attempts"] = db.loads(row["attempts"], [])
     return data
+
+
+def serialize_job(conn: sqlite3.Connection, row: dict, detail: bool = False) -> dict:
+    raw_assets = db.rows(
+        conn,
+        f"SELECT {JOB_ASSET_COLUMNS} FROM assets WHERE job_id = ? ORDER BY created_at",
+        (row["id"],),
+    )
+    assets = [_format_job_asset(asset) for asset in raw_assets]
+    channel_names: dict[str, str] = {}
+    if not row.get("channel_name") and row.get("channel_id"):
+        ch = db.one(conn, "SELECT id, name FROM channels WHERE id = ?", (row["channel_id"],))
+        if ch:
+            channel_names[ch["id"]] = ch["name"]
+    return _build_job(row, assets, channel_names, detail=detail)
+
+
+def serialize_jobs_batch(conn: sqlite3.Connection, job_rows: list[dict]) -> list[dict]:
+    if not job_rows:
+        return []
+    job_ids = [row["id"] for row in job_rows]
+    marks = ",".join("?" for _ in job_ids)
+    raw_assets = db.rows(
+        conn,
+        f"SELECT {JOB_ASSET_COLUMNS} FROM assets WHERE job_id IN ({marks}) ORDER BY created_at",
+        job_ids,
+    )
+    assets_by_job: dict[str, list[dict]] = defaultdict(list)
+    for asset in raw_assets:
+        jid = asset.get("job_id")
+        if jid:
+            assets_by_job[jid].append(_format_job_asset(asset))
+
+    missing_channel_ids = list(
+        {
+            row["channel_id"]
+            for row in job_rows
+            if not row.get("channel_name") and row.get("channel_id")
+        }
+    )
+    channel_names: dict[str, str] = {}
+    if missing_channel_ids:
+        cmarks = ",".join("?" for _ in missing_channel_ids)
+        for ch in db.rows(
+            conn,
+            f"SELECT id, name FROM channels WHERE id IN ({cmarks})",
+            missing_channel_ids,
+        ):
+            channel_names[ch["id"]] = ch["name"]
+
+    return [
+        _build_job(row, assets_by_job.get(row["id"], []), channel_names)
+        for row in job_rows
+    ]
 
 
 @router.get("")
@@ -112,7 +186,7 @@ def list_jobs(
         f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
         [*args, limit, offset],
     )
-    return {"items": [serialize_job(conn, row) for row in rows], "total": total}
+    return {"items": serialize_jobs_batch(conn, rows), "total": total}
 
 
 @router.get("/{job_id}")
@@ -151,6 +225,17 @@ async def retry_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     return {"ok": True}
 
 
+@router.post("/{job_id}/resume")
+async def resume_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
+    row = db.one(conn, "SELECT * FROM jobs WHERE id = ?", (job_id,))
+    if not row:
+        raise NotFound("任务不存在")
+    if row["status"] != "uncertain" or not row.get("upstream_job_id"):
+        raise Conflict("只有保留了上游任务编号的待核对任务可以恢复查询")
+    await worker.runner.resume(job_id)
+    return {"ok": True}
+
+
 @router.delete("/{job_id}")
 def delete_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = db.one(conn, "SELECT * FROM jobs WHERE id = ?", (job_id,))
@@ -158,6 +243,10 @@ def delete_job(job_id: str, conn: sqlite3.Connection = Depends(get_conn)):
         raise NotFound("任务不存在")
     if row["status"] not in terminal_states():
         raise Conflict("任务进行中，请先取消")
+    req = db.loads(row.get("request"), {})
+    mask_path = req.get("mask_path")
+    if mask_path:
+        storage.delete_files(mask_path)
     count = db.scalar(conn, "SELECT COUNT(*) FROM assets WHERE job_id = ?", (job_id,)) or 0
     conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
     return {"ok": True, "kept_assets": int(count)}

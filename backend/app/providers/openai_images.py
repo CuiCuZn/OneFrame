@@ -97,7 +97,9 @@ class OpenAIImagesAdapter(Adapter):
                 if not ref.data:
                     raise ProviderError("参考图内容为空", kind="params", retryable=False)
                 field = "image[]" if len(req.refs) > 1 else "image"
-                files.append((field, (f"ref-{index}.png", ref.data, ref.mime or "image/png")))
+                ref_mime = ref.mime or "image/png"
+                ext = ".jpg" if ref_mime == "image/jpeg" else ".webp" if ref_mime == "image/webp" else ".png"
+                files.append((field, (f"ref-{index}{ext}", ref.data, ref_mime)))
             if req.mask and req.mask.data:
                 files.append(("mask", ("mask.png", req.mask.data, "image/png")))
             form: dict[str, str] = {"model": req.model, "prompt": req.prompt}
@@ -107,6 +109,8 @@ class OpenAIImagesAdapter(Adapter):
                 form["size"] = size
             if quality:
                 form["quality"] = quality
+            if params.get("seed") not in (None, ""):
+                form["seed"] = str(params["seed"])
             if req.count > 1:
                 form["n"] = str(req.count)
             form["response_format"] = response_format

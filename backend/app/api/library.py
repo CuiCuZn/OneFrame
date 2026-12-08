@@ -144,6 +144,8 @@ async def import_library(data: ImportIn, conn: sqlite3.Connection = Depends(get_
     try:
         if data.mode == "pose_gallery":
             result = await asyncio.to_thread(library.import_pose_gallery, data.path)
+        elif data.mode == "open_pose_costume":
+            result = await asyncio.to_thread(library.import_open_pose_costume, data.path)
         else:
             result = await asyncio.to_thread(library.import_folder, data.path, data.kind)
     except PermissionError as exc:
@@ -203,9 +205,16 @@ def upload_reference(
     created = []
     for upload_file in files[:8]:
         data = upload_file.file.read(config.MAX_UPLOAD_BYTES + 1)
+        if len(data) > config.MAX_UPLOAD_BYTES:
+            raise Conflict(
+                f"{upload_file.filename} 超过 {config.MAX_UPLOAD_BYTES // 1024 // 1024}MB 限制"
+            )
         if not data:
             continue
-        record = storage.save_upload(upload_file.filename or "reference", data, upload_file.content_type)
+        mime = storage.sniff_mime(data)
+        if not mime.startswith("image/"):
+            raise Conflict(f"{upload_file.filename or '上传文件'} 不是支持的图片格式")
+        record = storage.save_upload(upload_file.filename or "reference", data, mime)
         item_id = library.add_uploaded(
             conn,
             kind=kind,

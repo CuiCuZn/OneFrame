@@ -68,7 +68,7 @@ COLORS = frozenset(COLOR_ORDER)
 #: Content flags used by the "显示 NSFW 素材" preference (off by default).
 NSFW_POSE_CLASSES = frozenset({"性感・大胆系", "挤胸・强调事业线系"})
 NSFW_POSE_SERIES = frozenset({"双人缠绵"})
-NSFW_COSTUME_STYLES = frozenset({"内衣・睡衣", "性感穿搭", "泳装・度假"})
+NSFW_COSTUME_STYLES = frozenset({"内衣", "内衣・睡衣", "性感穿搭", "泳装・度假"})
 
 _SPLIT = re.compile(r"[\\/・、,，;；\s]+")
 

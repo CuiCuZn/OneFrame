@@ -16,8 +16,12 @@ from .schemas import ModelIn
 router = APIRouter(prefix="/api/models", tags=["models"])
 
 
-def serialize(conn: sqlite3.Connection, row: dict) -> dict:
-    model = routing.load_model(conn, row["id"])
+def _format_model(model: dict, available: bool, reason: str) -> dict:
+    params = db.loads(model["params"], {}) if isinstance(model["params"], str) else dict(model["params"])
+    params.pop("size", None)
+    if model.get("modality") == "image":
+        params.pop("aspect_ratio", None)
+        params.pop("resolution", None)
     return {
         "id": model["id"],
         "name": model["name"],
@@ -28,15 +32,76 @@ def serialize(conn: sqlite3.Connection, row: dict) -> dict:
         "upstream_model": model["upstream_model"],
         "description": model["description"],
         "enabled": bool(model["enabled"]),
-        "caps": model["caps"],
-        "params": model["params"],
-        "price": model["price"],
-        "overrides": model["overrides"],
-        "available": model["available"],
-        "reason": model["reason"],
+        "caps": db.loads(model["caps"], {}) if isinstance(model["caps"], str) else model["caps"],
+        "params": params,
+        "price": db.loads(model["price"], {}) if isinstance(model["price"], str) else model["price"],
+        "overrides": db.loads(model["overrides"], {}) if isinstance(model["overrides"], str) else model["overrides"],
+        "available": available,
+        "reason": reason,
         "created_at": model["created_at"],
         "updated_at": model["updated_at"],
     }
+
+
+def serialize(conn: sqlite3.Connection, row: dict) -> dict:
+    model = routing.load_model(conn, row["id"])
+    return _format_model(model, model["available"], model["reason"])
+
+
+def _availability_from_counts(row: dict, key_counts: dict[str, tuple[int, int]]) -> tuple[bool, str]:
+    if not row.get("enabled"):
+        return False, "模型已停用"
+    if not row.get("channel_id") or not row.get("channel_name"):
+        return False, "未绑定服务渠道"
+    if not row.get("channel_enabled"):
+        return False, "渠道已停用"
+    try:
+        adapter = get_adapter(row["protocol"]) if row.get("protocol") else None
+    except KeyError:
+        adapter = None
+    if not adapter:
+        return False, "未知协议"
+    if row["modality"] not in adapter.modalities:
+        return False, "协议不支持该类型"
+    if row.get("protocol") != "mock" and not row.get("base_url"):
+        return False, "缺少服务地址"
+    if routing.needs_key(row):
+        enabled_keys, ready_keys = key_counts.get(row["channel_id"], (0, 0))
+        if not enabled_keys:
+            return False, "没有可用密钥"
+        if not ready_keys:
+            return False, "密钥全部冷却中"
+    return True, ""
+
+
+def serialize_models_batch(conn: sqlite3.Connection, model_rows: list[dict]) -> list[dict]:
+    if not model_rows:
+        return []
+    channel_ids = list({row["channel_id"] for row in model_rows if row.get("channel_id")})
+    key_counts: dict[str, tuple[int, int]] = {}
+    if channel_ids:
+        marks = ",".join("?" for _ in channel_ids)
+        stamp = routing.now_iso()
+        for item in db.rows(
+            conn,
+            f"""
+            SELECT channel_id,
+                   COUNT(*) AS enabled_keys,
+                   SUM(CASE WHEN cooldown_until IS NULL OR cooldown_until <= ? THEN 1 ELSE 0 END) AS ready_keys
+            FROM channel_keys
+            WHERE enabled = 1 AND channel_id IN ({marks})
+            GROUP BY channel_id
+            """,
+            [stamp, *channel_ids],
+        ):
+            key_counts[item["channel_id"]] = (
+                int(item["enabled_keys"] or 0),
+                int(item["ready_keys"] or 0),
+            )
+    return [
+        _format_model(row, *_availability_from_counts(row, key_counts))
+        for row in model_rows
+    ]
 
 
 def _get(conn: sqlite3.Connection, model_id: str) -> dict:
@@ -71,8 +136,12 @@ def _validate(conn: sqlite3.Connection, data: ModelIn) -> None:
 
 @router.get("")
 def list_models(conn: sqlite3.Connection = Depends(get_conn)):
-    rows = db.rows(conn, "SELECT * FROM models ORDER BY created_at")
-    return [serialize(conn, row) for row in rows]
+    rows = db.rows(
+        conn,
+        f"SELECT {routing.CHANNEL_FIELDS} FROM models m "
+        "LEFT JOIN channels c ON c.id = m.channel_id ORDER BY m.created_at",
+    )
+    return serialize_models_batch(conn, rows)
 
 
 @router.get("/{model_id}")

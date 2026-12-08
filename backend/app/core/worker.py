@@ -314,6 +314,14 @@ class JobRunner:
                 _set(conn, job_id, status="failed", stage="失败", error="局部重绘需要且只需要一张源图", finished_at=db.now())
             return
         req.mask = _align_mask(refs, req.mask)
+        req.refs = refs
+        try:
+            with db.connect() as conn:
+                router.check(conn, model, req)
+        except Unsupported as exc:
+            with db.connect() as conn:
+                _set(conn, job_id, status="failed", stage="失败", error=exc.message, finished_at=db.now())
+            return
 
         target = router.target(model)
         await self._attempt_once(job_id, target, req, refs, request, key)
@@ -540,14 +548,16 @@ class JobRunner:
                 if source:
                     parent_id = source["id"]
                     root_id = source.get("root_id") or source["id"]
-                    next_version = int(
+                    base = int(source.get("version") or 1) if root_id == source["id"] else 0
+                    existing = int(
                         db.scalar(
                             conn,
-                            "SELECT COALESCE(MAX(version), 0) + 1 FROM assets WHERE root_id = ?",
+                            "SELECT COALESCE(MAX(version), 0) FROM assets WHERE root_id = ?",
                             (root_id,),
                         )
-                        or 1
+                        or 0
                     )
+                    next_version = max(existing, base) + 1
         for index, output in enumerate(outputs):
             data = output.data
             if not data and output.url:
@@ -577,9 +587,9 @@ class JobRunner:
                     """
                     INSERT INTO assets
                       (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
-                       job_id, prompt, negative, model_id, model_name, params, origin, meta,
+                       job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
                        parent_id, root_id, tool, version, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         asset_id,
@@ -596,6 +606,7 @@ class JobRunner:
                         request.get("negative", ""),
                         request.get("model_id"),
                         request.get("model_name", ""),
+                        target.channel_name,
                         db.dumps(request.get("params", {})),
                         db.dumps(
                             {
@@ -681,6 +692,23 @@ class JobRunner:
                 finished_at=None,
             )
             _attempt(conn, job_id, {"phase": "requeued", "message": "手动重试"})
+
+    async def resume(self, job_id: str) -> None:
+        """Resume polling an uncertain job without re-submitting upstream."""
+        with db.connect() as conn:
+            job = db.one(conn, "SELECT * FROM jobs WHERE id = ?", (job_id,))
+            if not job:
+                raise KeyError(job_id)
+            _set(
+                conn,
+                job_id,
+                status="queued",
+                stage="恢复轮询",
+                error=None,
+                canceled=0,
+                finished_at=None,
+            )
+            _attempt(conn, job_id, {"phase": "resumed", "message": "手动恢复查询"})
 
 
 runner = JobRunner()

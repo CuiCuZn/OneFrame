@@ -127,6 +127,7 @@ export const api = {
     get: (id: string) => request<Job>(`/api/jobs/${id}`),
     cancel: (id: string) => request<{ ok: boolean; message: string }>(`/api/jobs/${id}/cancel`, { method: "POST" }),
     retry: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}/retry`, { method: "POST" }),
+    resume: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}/resume`, { method: "POST" }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}`, { method: "DELETE" }),
   },
 
@@ -147,10 +148,18 @@ export const api = {
       request<{ items: Asset[] }>(`/api/assets/${id}/split`, json(body)),
     upscale: (id: string, factor: 2 | 4) =>
       request<Asset>(`/api/assets/${id}/upscale`, json({ factor })),
+    trim: (id: string, body: { start_ms: number; end_ms: number; precise?: boolean }) =>
+      request<{ item: Asset }>(`/api/assets/${id}/trim`, json(body)),
+    extractFrame: (id: string, body: { at_ms: number }) =>
+      request<{ item: Asset }>(`/api/assets/${id}/frames`, json(body)),
+    setCover: (id: string, body: { at_ms: number }) =>
+      request<Asset>(`/api/assets/${id}/cover`, json(body)),
     versions: (id: string) =>
       request<{ root_id: string; current_id: string; items: Asset[] }>(`/api/assets/${id}/versions`),
-    patch: (id: string, body: { favorite?: boolean; tags?: string }) =>
-      request<Asset>(`/api/assets/${id}`, patch(body)),
+    patch: (
+      id: string,
+      body: { favorite?: boolean; tags?: string; width?: number; height?: number; duration_ms?: number },
+    ) => request<Asset>(`/api/assets/${id}`, patch(body)),
     remove: (id: string) => request<{ ok: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
     draft: (id: string) => request<{ prompt: string; negative: string; model_id: string | null; params: Record<string, unknown>; refs: unknown[] }>(`/api/assets/${id}/draft`),
     upload: async (files: File[]) => {
@@ -221,7 +230,7 @@ export const api = {
     reclassify: () => request<{ items: number; facets: number }>("/api/library/reclassify", { method: "POST" }),
     fromAsset: (assetId: string) =>
       request<{ item: LibraryItem; created: boolean }>(`/api/library/assets/${assetId}`, { method: "POST" }),
-    import: (mode: "folder" | "pose_gallery", path: string, kind: string) =>
+    import: (mode: "folder" | "pose_gallery" | "open_pose_costume", path: string, kind: string) =>
       request<{
         added: number;
         updated?: number;

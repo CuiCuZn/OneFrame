@@ -101,11 +101,13 @@ class OpenAIVideoAdapter(Adapter):
             if not ref.data:
                 raise ProviderError("首帧参考图内容为空", kind="params", retryable=False)
             form = {k: v for k, v in base.items()}
+            ref_mime = ref.mime or "image/png"
+            ext = ".jpg" if ref_mime == "image/jpeg" else ".webp" if ref_mime == "image/webp" else ".png"
             resp = await ctx.client.post(
                 ctx.url("/videos"),
                 headers=headers,
                 data=form,
-                files={"input_reference": ("reference.png", ref.data, ref.mime or "image/png")},
+                files={"input_reference": (f"reference{ext}", ref.data, ref_mime)},
                 timeout=ctx.timeout,
             )
         else:

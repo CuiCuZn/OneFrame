@@ -171,7 +171,11 @@ class GenericAdapter(Adapter):
             ]
             if images:
                 if mode == "b64":
-                    body[field] = [ref.data for ref in req_refs if ref.data]
+                    body[field] = [
+                        base64.b64encode(ref.data).decode("ascii")
+                        for ref in req_refs
+                        if ref.data
+                    ]
                 elif mode == "data_url_array":
                     body[field] = images
                 else:

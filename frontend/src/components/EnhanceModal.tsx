@@ -26,7 +26,8 @@ export default function EnhanceModal({
   hasRefs: boolean;
   onApply: (prompt: string, negative: string) => void;
 }) {
-  const { toast } = useStore();
+  const { settings, toast } = useStore();
+  const language: "zh" | "en" = settings.prompt_language === "en" ? "en" : "zh";
   const [result, setResult] = useState<PromptEnhanceResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<EnhanceMode>("llm");
@@ -47,7 +48,7 @@ export default function EnhanceModal({
         style,
         modality,
         has_refs: hasRefs,
-        language: "zh",
+        language,
         mode,
       })
       .then((data) => {
@@ -63,7 +64,7 @@ export default function EnhanceModal({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, prompt, negative, style, modality, hasRefs, mode]);
+  }, [open, prompt, negative, style, modality, hasRefs, language, mode]);
 
   const subtitle =
     mode === "llm"

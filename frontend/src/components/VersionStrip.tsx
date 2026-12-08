@@ -12,6 +12,8 @@ const TOOL_LABEL: Record<string, string> = {
   character: "角色工具",
   upscale: "放大",
   split: "拆分",
+  trim: "裁剪",
+  frame: "抽帧",
 };
 
 export default function VersionStrip({
