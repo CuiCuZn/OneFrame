@@ -25,6 +25,7 @@ class ChannelIn(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     note: str = Field(default="", max_length=500)
     enabled: bool = True
+    max_concurrency: int | None = Field(default=None, ge=1, le=16)
     keys: list[KeyIn] = Field(default_factory=list)
 
     @field_validator("base_url")
@@ -43,6 +44,7 @@ class PresetChannelIn(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
     note: str = Field(default="", max_length=500)
     enabled: bool = True
+    max_concurrency: int | None = Field(default=None, ge=1, le=16)
     keys: list[KeyIn] = Field(default_factory=list)
     model_keys: list[str] | None = None
 
@@ -248,7 +250,10 @@ class ShotIn(BaseModel):
     camera_move: str = Field(default="固定", max_length=40)
     duration_ms: int = Field(default=4000, ge=500, le=120_000)
     prompt: str = Field(default="", max_length=4000)
+    video_prompt: str = Field(default="", max_length=4000)
+    speaker: str = Field(default="", max_length=80)
     dialogue: str = Field(default="", max_length=2000)
+    audio_asset_id: str | None = Field(default=None, max_length=64)
     notes: str = Field(default="", max_length=1000)
     ref_asset_ids: list[str] = Field(default_factory=list, max_length=12)
     hero_asset_id: str | None = Field(default=None, max_length=64)
@@ -261,11 +266,68 @@ class ShotPatch(BaseModel):
     camera_move: str | None = Field(default=None, max_length=40)
     duration_ms: int | None = Field(default=None, ge=500, le=120_000)
     prompt: str | None = Field(default=None, max_length=4000)
+    video_prompt: str | None = Field(default=None, max_length=4000)
+    speaker: str | None = Field(default=None, max_length=80)
     dialogue: str | None = Field(default=None, max_length=2000)
+    audio_asset_id: str | None = Field(default=None, max_length=64)
     notes: str | None = Field(default=None, max_length=1000)
     ref_asset_ids: list[str] | None = Field(default=None, max_length=12)
     hero_asset_id: str | None = Field(default=None, max_length=64)
     sort_order: int | None = None
+
+
+class CharacterIn(BaseModel):
+    name: NonEmpty80
+    appearance: str = Field(default="", max_length=2000)
+    voice_preset: str = Field(default="", max_length=120)
+    voice_ref_asset_id: str | None = Field(default=None, max_length=64)
+    ref_asset_id: str | None = Field(default=None, max_length=64)
+
+
+class CharacterPatch(BaseModel):
+    name: NonEmpty80 | None = None
+    appearance: str | None = Field(default=None, max_length=2000)
+    voice_preset: str | None = Field(default=None, max_length=120)
+    voice_ref_asset_id: str | None = Field(default=None, max_length=64)
+    ref_asset_id: str | None = Field(default=None, max_length=64)
+
+
+class StoryAiBreakdownIn(BaseModel):
+    text: str = Field(min_length=1, max_length=100_000)
+    style: str = Field(default="none", max_length=40)
+    target_shot_duration_s: float = Field(default=3.5, ge=2.0, le=12.0)
+    replace_existing: bool = False
+    max_scenes: int = Field(default=6, ge=1, le=20)
+
+
+class StoryboardBatchGenerateIn(BaseModel):
+    mode: Literal["keyframes", "videos"]
+    model_id: str = Field(min_length=1, max_length=64)
+    scene_id: str | None = Field(default=None, max_length=64)
+    aspect_ratio: str = Field(default="16:9", max_length=16)
+    resolution: str = Field(default="", max_length=16)
+    duration: int | None = Field(default=None, ge=2, le=30)
+    style: str = Field(default="none", max_length=40)
+    negative: str = Field(default="", max_length=4000)
+    skip_existing: bool = True
+
+
+class ShotTtsIn(BaseModel):
+    text: str = Field(default="", max_length=2000)
+    voice: str = Field(default="", max_length=120)
+    prompt_text: str = Field(default="", max_length=500)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    response_format: Literal["wav", "mp3", "flac", "ogg", "opus"] = "wav"
+    sync_duration: bool = True
+
+
+class StoryboardBatchTtsIn(BaseModel):
+    scene_id: str | None = Field(default=None, max_length=64)
+    voice: str = Field(default="", max_length=120)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    response_format: Literal["wav", "mp3", "flac", "ogg", "opus"] = "wav"
+    skip_existing: bool = True
+    sync_duration: bool = True
 
 
 class ShotReorderIn(BaseModel):
@@ -326,6 +388,15 @@ class TimelineUpdateIn(BaseModel):
     tracks: list[TimelineTrackIn] | None = None
     save_snapshot: bool = False
     snapshot_label: str = Field(default="", max_length=120)
+
+
+class TimelineRenderIn(BaseModel):
+    burn_subtitles: bool = False
+    transition: Literal["none", "fade"] = "none"
+    transition_ms: int = Field(default=300, ge=50, le=2000)
+    ken_burns: bool = False
+    keep_video_audio: bool = False
+    bgm_ducking: bool = False
 
 
 class CanvasNodeIn(BaseModel):
@@ -446,3 +517,18 @@ class ImportIn(BaseModel):
 
 class SettingsIn(BaseModel):
     values: dict[str, str]
+
+
+class LlmTestIn(BaseModel):
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=4000)
+    model: str | None = Field(default=None, max_length=160)
+
+
+class TtsTestIn(BaseModel):
+    provider: Literal["openai_speech", "cosyvoice"] | None = None
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=4000)
+    model: str | None = Field(default=None, max_length=160)
+    voice: str | None = Field(default=None, max_length=120)
+    text: str = Field(default="你好，这是一段配音连通性测试。", max_length=300)

@@ -5,14 +5,14 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends
 
 from .. import db
 from ..core import lineage, timeline as tl_engine
 from ..errors import Conflict, NotFound
 from . import assets as assets_api
 from .deps import get_conn
-from .schemas import TimelineCreateIn, TimelineUpdateIn
+from .schemas import TimelineCreateIn, TimelineRenderIn, TimelineUpdateIn
 
 router = APIRouter(prefix="/api/projects", tags=["timelines"])
 
@@ -186,9 +186,28 @@ def sync_from_storyboard(
     _save_snapshot(conn, timeline_id, old_tracks, "同步分镜前备份")
 
     fresh = tl_engine.build_tracks_from_storyboard(conn, project_id)
-    # Preserve user's existing audio tracks so voice/BGM work isn't lost on storyboard sync.
+    fresh_audio = next((t for t in fresh if t["kind"] == "audio"), None)
+    fresh_has_voice = bool(fresh_audio and fresh_audio.get("clips"))
+
+    # Preserve user's manual audio/BGM tracks so voice/BGM work isn't lost on storyboard sync.
     existing_audio = [t for t in old_tracks if t["kind"] == "audio" and t.get("clips")]
-    if existing_audio:
+    if fresh_has_voice:
+        manual_tracks: list[dict[str, Any]] = []
+        for idx, track in enumerate(existing_audio):
+            manual_clips = [c for c in track.get("clips") or [] if not c.get("shot_id")]
+            if manual_clips:
+                track_id = track["id"] if track["id"] != "a1" else f"a{idx + 2}"
+                manual_tracks.append(
+                    {
+                        **track,
+                        "id": track_id,
+                        "name": track["name"] if track["id"] != "a1" else "BGM / 手动音轨 A2",
+                        "clips": manual_clips,
+                    }
+                )
+        for extra in manual_tracks:
+            fresh.append(extra)
+    elif existing_audio:
         fresh = [t for t in fresh if t["kind"] != "audio"]
         fresh.insert(1, existing_audio[0])
         for extra in existing_audio[1:]:
@@ -230,11 +249,22 @@ def restore_snapshot(
 def render_timeline_video(
     project_id: str,
     timeline_id: str,
+    data: TimelineRenderIn | None = Body(default=None),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     row = _timeline_or_404(conn, project_id, timeline_id)
+    opts = data or TimelineRenderIn()
     try:
-        record, subtitle_segments = tl_engine.render_timeline(conn, row)
+        record, subtitle_segments = tl_engine.render_timeline(
+            conn,
+            row,
+            burn_subtitles=opts.burn_subtitles,
+            transition=opts.transition,
+            transition_ms=opts.transition_ms,
+            ken_burns=opts.ken_burns,
+            keep_video_audio=opts.keep_video_audio,
+            bgm_ducking=opts.bgm_ducking,
+        )
     except ValueError as exc:
         raise Conflict(str(exc)) from exc
 
@@ -257,7 +287,13 @@ def render_timeline_video(
             record.get("duration_ms"),
             record.get("bytes"),
             f"成片导出：{row['name']}",
-            db.dumps({"timeline_id": timeline_id, "timeline_name": row["name"]}),
+            db.dumps(
+                {
+                    "timeline_id": timeline_id,
+                    "timeline_name": row["name"],
+                    "render_options": opts.model_dump(),
+                }
+            ),
             asset_id,
             project_id,
             stamp,

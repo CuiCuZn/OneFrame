@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Bot,
   Check,
   Clipboard,
   Cpu,
@@ -12,24 +13,178 @@ import {
   MonitorSmartphone,
   Moon,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
+  Volume2,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
 import { formatBytes, useCopy } from "../lib/hooks";
 import type { SystemInfo } from "../lib/types";
 import AccessControlCard from "../components/AccessControlCard";
 import McpGatewayCard from "../components/McpGatewayCard";
-import { Badge, Field, PageHead, Segmented, Spinner, Toggle } from "../components/ui";
+import { Badge, Button, Field, PageHead, Segmented, Spinner, Toggle } from "../components/ui";
+
+const LLM_PRESETS = [
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { label: "阿里百炼 Qwen", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
+  { label: "硅基流动", baseUrl: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-72B-Instruct" },
+  { label: "本地 Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b" },
+];
+
+const TTS_PRESETS = [
+  {
+    label: "本地 CosyVoice（原生）",
+    provider: "cosyvoice" as const,
+    baseUrl: "http://127.0.0.1:50000",
+    model: "",
+    voice: "中文女",
+  },
+  {
+    label: "本地 OpenAI 兼容 TTS",
+    provider: "openai_speech" as const,
+    baseUrl: "http://127.0.0.1:8000/v1",
+    model: "cosyvoice",
+    voice: "中文女",
+  },
+  {
+    label: "硅基流动 CosyVoice",
+    provider: "openai_speech" as const,
+    baseUrl: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/CosyVoice2-0.5B",
+    voice: "FunAudioLLM/CosyVoice2-0.5B:alex",
+  },
+  {
+    label: "OpenAI TTS",
+    provider: "openai_speech" as const,
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini-tts",
+    voice: "alloy",
+  },
+];
 
 export default function SettingsPage() {
-  const { models, settings, saveSetting, toast, theme, resolvedTheme, setTheme } = useStore();
+  const { models, settings, saveSetting, saveSettings, toast, theme, resolvedTheme, setTheme } = useStore();
   const [system, setSystem] = useState<SystemInfo | null>(null);
   const [newRoot, setNewRoot] = useState("");
+  const [llmBaseUrl, setLlmBaseUrl] = useState("");
+  const [llmModel, setLlmModel] = useState("");
+  const [llmApiKey, setLlmApiKey] = useState("");
+  const [llmSaving, setLlmSaving] = useState(false);
+  const [llmTesting, setLlmTesting] = useState(false);
+  const [ttsProvider, setTtsProvider] = useState<"openai_speech" | "cosyvoice">("openai_speech");
+  const [ttsBaseUrl, setTtsBaseUrl] = useState("");
+  const [ttsModel, setTtsModel] = useState("");
+  const [ttsVoice, setTtsVoice] = useState("");
+  const [ttsApiKey, setTtsApiKey] = useState("");
+  const [ttsSaving, setTtsSaving] = useState(false);
+  const [ttsTesting, setTtsTesting] = useState(false);
+  const [ttsPreviewUrl, setTtsPreviewUrl] = useState("");
   const { copied, copy } = useCopy();
+
+  useEffect(() => {
+    setLlmBaseUrl(settings.llm_base_url ?? "");
+    setLlmModel(settings.llm_model ?? "");
+    setLlmApiKey("");
+  }, [settings.llm_base_url, settings.llm_model, settings.llm_api_key]);
+
+  useEffect(() => {
+    setTtsProvider(settings.tts_provider === "cosyvoice" ? "cosyvoice" : "openai_speech");
+    setTtsBaseUrl(settings.tts_base_url ?? "");
+    setTtsModel(settings.tts_model ?? "");
+    setTtsVoice(settings.tts_voice ?? "");
+    setTtsApiKey("");
+  }, [settings.tts_provider, settings.tts_base_url, settings.tts_model, settings.tts_voice, settings.tts_api_key]);
+
+  const llmConfigured = Boolean((settings.llm_base_url || "").trim() && (settings.llm_model || "").trim());
+  const llmKeySaved = settings.llm_api_key_configured === "1";
+  const ttsConfigured = Boolean((settings.tts_base_url || "").trim());
+  const ttsKeySaved = settings.tts_api_key_configured === "1";
+
+  const saveTts = async (clearKey = false) => {
+    setTtsSaving(true);
+    try {
+      const payload: Record<string, string> = {
+        tts_provider: ttsProvider,
+        tts_base_url: ttsBaseUrl.trim(),
+        tts_model: ttsModel.trim(),
+        tts_voice: ttsVoice.trim(),
+      };
+      if (clearKey) {
+        payload.tts_api_key = "";
+      } else if (ttsApiKey.trim()) {
+        payload.tts_api_key = ttsApiKey.trim();
+      }
+      await saveSettings(payload);
+      setTtsApiKey("");
+      toast(clearKey ? "已清空 TTS API Key" : "AI 配音引擎配置已保存", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "保存配置失败", "error");
+    } finally {
+      setTtsSaving(false);
+    }
+  };
+
+  const testTts = async () => {
+    setTtsTesting(true);
+    setTtsPreviewUrl("");
+    try {
+      const res = await api.settings.testTts({
+        provider: ttsProvider,
+        base_url: ttsBaseUrl.trim(),
+        model: ttsModel.trim(),
+        voice: ttsVoice.trim(),
+        api_key: ttsApiKey.trim() || undefined,
+      });
+      if (res.audio_data_url) setTtsPreviewUrl(res.audio_data_url);
+      toast(res.message, res.ok ? "success" : "error");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "配音测试失败", "error");
+    } finally {
+      setTtsTesting(false);
+    }
+  };
+
+  const saveLlm = async (clearKey = false) => {
+    setLlmSaving(true);
+    try {
+      const payload: Record<string, string> = {
+        llm_base_url: llmBaseUrl.trim(),
+        llm_model: llmModel.trim(),
+      };
+      if (clearKey) {
+        payload.llm_api_key = "";
+      } else if (llmApiKey.trim()) {
+        payload.llm_api_key = llmApiKey.trim();
+      }
+      await saveSettings(payload);
+      setLlmApiKey("");
+      toast(clearKey ? "已清空 LLM API Key" : "AI 文本引擎配置已保存", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "保存配置失败", "error");
+    } finally {
+      setLlmSaving(false);
+    }
+  };
+
+  const testLlm = async () => {
+    setLlmTesting(true);
+    try {
+      const res = await api.settings.testLlm({
+        base_url: llmBaseUrl.trim(),
+        model: llmModel.trim(),
+        api_key: llmApiKey.trim() || undefined,
+      });
+      toast(res.message, res.ok ? "success" : "error");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "连通性测试失败", "error");
+    } finally {
+      setLlmTesting(false);
+    }
+  };
 
   const extraRoots = (system?.library_roots ?? []).filter((root) => root !== system?.data_dir);
 
@@ -148,6 +303,211 @@ export default function SettingsPage() {
               </select>
             </div>
 
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <span className="panel-title">
+              <Bot size={15} /> AI 文本引擎（LLM）
+            </span>
+            <Badge tone={llmConfigured ? "ok" : "neutral"} dot={llmConfigured}>
+              {llmConfigured ? settings.llm_model : "未配置（默认回退）"}
+            </Badge>
+          </div>
+          <div className="panel-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              <span className="faint" style={{ fontSize: 11.5 }}>快速预设：</span>
+              {LLM_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setLlmBaseUrl(preset.baseUrl);
+                    setLlmModel(preset.model);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <Field label="服务地址（OpenAI 兼容 /v1）">
+              <input
+                className="input"
+                value={llmBaseUrl}
+                onChange={(e) => setLlmBaseUrl(e.target.value)}
+                placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1"
+              />
+            </Field>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <Field label="模型名称">
+                <input
+                  className="input"
+                  value={llmModel}
+                  onChange={(e) => setLlmModel(e.target.value)}
+                  placeholder="deepseek-chat / qwen-plus / qwen2.5:14b"
+                />
+              </Field>
+              <Field
+                label="API Key（本地加密）"
+                hint={llmKeySaved ? `已保存：${settings.llm_api_key || "••••"}` : "本地 Ollama 可留空"}
+              >
+                <input
+                  className="input"
+                  type="password"
+                  value={llmApiKey}
+                  onChange={(e) => setLlmApiKey(e.target.value)}
+                  placeholder={llmKeySaved ? "留空保持原密钥不变" : "sk-..."}
+                />
+              </Field>
+            </div>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={llmSaving}
+                onClick={() => void saveLlm(false)}
+              >
+                保存配置
+              </Button>
+              <Button
+                size="sm"
+                variant="soft"
+                icon={<RefreshCw size={13} />}
+                loading={llmTesting}
+                onClick={() => void testLlm()}
+              >
+                测试连接
+              </Button>
+              {llmKeySaved && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={llmSaving}
+                  onClick={() => void saveLlm(true)}
+                >
+                  清空 Key
+                </Button>
+              )}
+            </div>
+            <p className="hint-block">
+              用于导演台「AI 智能拆剧本」以及创作台提示词 AI 改写；未配置时提示词改写会自动回退内置模型或本地规则。
+            </p>
+          </div>
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <span className="panel-title">
+              <Volume2 size={15} /> AI 配音引擎（TTS）
+            </span>
+            <Badge tone={ttsConfigured ? "ok" : "neutral"} dot={ttsConfigured}>
+              {ttsConfigured
+                ? settings.tts_provider === "cosyvoice"
+                  ? "CosyVoice 原生"
+                  : settings.tts_model || "OpenAI 兼容"
+                : "未配置"}
+            </Badge>
+          </div>
+          <div className="panel-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+              <span className="faint" style={{ fontSize: 11.5 }}>快速预设：</span>
+              {TTS_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setTtsProvider(preset.provider);
+                    setTtsBaseUrl(preset.baseUrl);
+                    setTtsModel(preset.model);
+                    setTtsVoice(preset.voice);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "180px 1fr", gap: 10 }}>
+              <Field label="接口协议">
+                <select
+                  className="select"
+                  value={ttsProvider}
+                  onChange={(e) => setTtsProvider(e.target.value as "openai_speech" | "cosyvoice")}
+                >
+                  <option value="openai_speech">OpenAI /audio/speech</option>
+                  <option value="cosyvoice">CosyVoice 2/3 原生</option>
+                </select>
+              </Field>
+              <Field label="服务地址">
+                <input
+                  className="input"
+                  value={ttsBaseUrl}
+                  onChange={(e) => setTtsBaseUrl(e.target.value)}
+                  placeholder={
+                    ttsProvider === "cosyvoice"
+                      ? "http://127.0.0.1:50000"
+                      : "http://127.0.0.1:8000/v1 或 https://api.siliconflow.cn/v1"
+                  }
+                />
+              </Field>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+              <Field label="默认模型" hint={ttsProvider === "cosyvoice" ? "原生模式可留空" : "如 tts-1 / CosyVoice2-0.5B"}>
+                <input
+                  className="input"
+                  value={ttsModel}
+                  onChange={(e) => setTtsModel(e.target.value)}
+                  placeholder={ttsProvider === "cosyvoice" ? "无需填写" : "tts-1"}
+                />
+              </Field>
+              <Field label="默认音色 / 说话人">
+                <input
+                  className="input"
+                  value={ttsVoice}
+                  onChange={(e) => setTtsVoice(e.target.value)}
+                  placeholder={ttsProvider === "cosyvoice" ? "中文女" : "alloy / 中文女"}
+                />
+              </Field>
+              <Field
+                label="API Key（可选）"
+                hint={ttsKeySaved ? `已保存：${settings.tts_api_key || "••••"}` : "本地服务可留空"}
+              >
+                <input
+                  className="input"
+                  type="password"
+                  value={ttsApiKey}
+                  onChange={(e) => setTtsApiKey(e.target.value)}
+                  placeholder={ttsKeySaved ? "留空保持原密钥" : "sk-..."}
+                />
+              </Field>
+            </div>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <Button size="sm" variant="primary" loading={ttsSaving} onClick={() => void saveTts(false)}>
+                保存配置
+              </Button>
+              <Button
+                size="sm"
+                variant="soft"
+                icon={<Volume2 size={13} />}
+                loading={ttsTesting}
+                onClick={() => void testTts()}
+              >
+                测试并试听
+              </Button>
+              {ttsKeySaved && (
+                <Button size="sm" variant="ghost" loading={ttsSaving} onClick={() => void saveTts(true)}>
+                  清空 Key
+                </Button>
+              )}
+            </div>
+            {ttsPreviewUrl && (
+              <audio controls src={ttsPreviewUrl} style={{ width: "100%", height: 34 }} />
+            )}
+            <p className="hint-block">
+              用于导演台单镜/批量配音并按真实音频时长回写分镜（以声定画）；在角色档案中为角色绑定参考音频即可启用 CosyVoice 零样本音色克隆。
+            </p>
           </div>
         </section>
 

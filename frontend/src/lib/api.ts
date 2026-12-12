@@ -27,6 +27,7 @@ import type {
   PromptEnhanceResult,
   PromptItem,
   Stats,
+  StoryCharacter,
   StoryScene,
   StoryboardData,
   StoryboardShot,
@@ -150,6 +151,7 @@ export const api = {
       base_url: string;
       note?: string;
       enabled?: boolean;
+      max_concurrency?: number | null;
       headers?: Record<string, string>;
       keys?: { label: string; secret: string; enabled?: boolean }[];
     }) => request<Channel>("/api/channels", json(body)),
@@ -160,6 +162,7 @@ export const api = {
       headers?: Record<string, string>;
       note?: string;
       enabled?: boolean;
+      max_concurrency?: number | null;
       keys?: { label: string; secret: string; enabled?: boolean }[];
       model_keys?: string[];
     }) =>
@@ -269,6 +272,119 @@ export const api = {
         `/api/projects/${projectId}/storyboard/import`,
         json(body),
       ),
+    aiBreakdown: (
+      projectId: string,
+      body: {
+        text: string;
+        style?: string;
+        target_shot_duration_s?: number;
+        replace_existing?: boolean;
+        max_scenes?: number;
+      },
+    ) =>
+      request<{
+        imported_characters: number;
+        imported_scenes: number;
+        imported_shots: number;
+        model: string;
+        storyboard: StoryboardData;
+      }>(`/api/projects/${projectId}/storyboard/ai-breakdown`, json(body)),
+    batchGenerate: (
+      projectId: string,
+      body: {
+        mode: "keyframes" | "videos";
+        model_id: string;
+        scene_id?: string | null;
+        aspect_ratio?: string;
+        resolution?: string;
+        duration?: number | null;
+        style?: string;
+        negative?: string;
+        skip_existing?: boolean;
+      },
+    ) =>
+      request<{
+        mode: "keyframes" | "videos";
+        queued: number;
+        skipped: number;
+        job_ids: string[];
+        items: { shot_id: string; shot_no: number; scene_id: string; job_id: string }[];
+        skipped_items: { shot_id: string; shot_no: number; reason: string }[];
+      }>(`/api/projects/${projectId}/storyboard/batch-generate`, json(body)),
+    relayPrevTail: (projectId: string, shotId: string) =>
+      request<{ asset: Asset | null; shot: StoryboardShot; prev_shot_id: string }>(
+        `/api/projects/${projectId}/shots/${shotId}/relay-prev-tail`,
+        { method: "POST" },
+      ),
+    generateShotTts: (
+      projectId: string,
+      shotId: string,
+      body: {
+        text?: string;
+        voice?: string;
+        prompt_text?: string;
+        speed?: number;
+        response_format?: "wav" | "mp3" | "flac" | "ogg" | "opus";
+        sync_duration?: boolean;
+      } = {},
+    ) =>
+      request<{
+        asset: Asset | null;
+        shot: StoryboardShot;
+        duration_ms: number;
+        synced_shot_duration_ms: number;
+      }>(`/api/projects/${projectId}/shots/${shotId}/tts`, json(body)),
+    batchTts: (
+      projectId: string,
+      body: {
+        scene_id?: string | null;
+        voice?: string;
+        speed?: number;
+        response_format?: "wav" | "mp3" | "flac" | "ogg" | "opus";
+        skip_existing?: boolean;
+        sync_duration?: boolean;
+      } = {},
+    ) =>
+      request<{
+        generated: number;
+        skipped: number;
+        failed: number;
+        items: {
+          shot_id: string;
+          shot_no: number;
+          asset_id: string | null;
+          duration_ms: number;
+          synced_shot_duration_ms: number;
+        }[];
+        skipped_items: { shot_id: string; shot_no: number; reason: string }[];
+        errors: { shot_id: string; shot_no: number; error: string }[];
+        storyboard: StoryboardData;
+      }>(`/api/projects/${projectId}/storyboard/batch-tts`, json(body)),
+    listCharacters: (projectId: string) =>
+      request<{ items: StoryCharacter[]; total: number }>(`/api/projects/${projectId}/characters`),
+    createCharacter: (
+      projectId: string,
+      body: {
+        name: string;
+        appearance?: string;
+        voice_preset?: string;
+        voice_ref_asset_id?: string | null;
+        ref_asset_id?: string | null;
+      },
+    ) => request<StoryCharacter>(`/api/projects/${projectId}/characters`, json(body)),
+    patchCharacter: (
+      projectId: string,
+      charId: string,
+      body: {
+        name?: string;
+        appearance?: string;
+        voice_preset?: string;
+        voice_ref_asset_id?: string | null;
+        ref_asset_id?: string | null;
+      },
+    ) => request<StoryCharacter>(`/api/projects/${projectId}/characters/${charId}`, patch(body)),
+    deleteCharacter: (projectId: string, charId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/characters/${charId}`, { method: "DELETE" }),
     exportFountainUrl: (projectId: string) => `/api/projects/${projectId}/storyboard/export.fountain`,
     createScene: (
       projectId: string,
@@ -291,7 +407,10 @@ export const api = {
         camera_move?: string;
         duration_ms?: number;
         prompt?: string;
+        video_prompt?: string;
+        speaker?: string;
         dialogue?: string;
+        audio_asset_id?: string | null;
         notes?: string;
         ref_asset_ids?: string[];
         hero_asset_id?: string | null;
@@ -307,7 +426,10 @@ export const api = {
         camera_move?: string;
         duration_ms?: number;
         prompt?: string;
+        video_prompt?: string;
+        speaker?: string;
         dialogue?: string;
+        audio_asset_id?: string | null;
         notes?: string;
         ref_asset_ids?: string[];
         hero_asset_id?: string | null;
@@ -382,10 +504,21 @@ export const api = {
         `/api/projects/${projectId}/timelines/${timelineId}/snapshots/${snapshotId}/restore`,
         { method: "POST" },
       ),
-    render: (projectId: string, timelineId: string) =>
+    render: (
+      projectId: string,
+      timelineId: string,
+      options?: {
+        burn_subtitles?: boolean;
+        transition?: "none" | "fade";
+        transition_ms?: number;
+        ken_burns?: boolean;
+        keep_video_audio?: boolean;
+        bgm_ducking?: boolean;
+      },
+    ) =>
       request<{ item: Asset; subtitle_id: string | null }>(
         `/api/projects/${projectId}/timelines/${timelineId}/render`,
-        { method: "POST" },
+        options ? json(options) : { method: "POST" },
       ),
   },
 
@@ -653,6 +786,30 @@ export const api = {
   settings: {
     get: () => request<Record<string, string>>("/api/settings"),
     save: (values: Record<string, string>) => request<Record<string, string>>("/api/settings", put({ values })),
+    testLlm: (body: { base_url?: string; api_key?: string; model?: string } = {}) =>
+      request<{ ok: boolean; model: string; reply: string; message: string }>(
+        "/api/settings/llm/test",
+        json(body),
+      ),
+    testTts: (
+      body: {
+        provider?: "openai_speech" | "cosyvoice";
+        base_url?: string;
+        api_key?: string;
+        model?: string;
+        voice?: string;
+        text?: string;
+      } = {},
+    ) =>
+      request<{
+        ok: boolean;
+        provider: string;
+        bytes: number;
+        mime?: string;
+        duration_ms: number;
+        audio_data_url?: string;
+        message: string;
+      }>("/api/settings/tts/test", json(body)),
   },
 };
 

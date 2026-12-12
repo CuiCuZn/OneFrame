@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Boxes,
   Braces,
   Clapperboard,
+  Cpu,
   FlaskConical,
   Gem,
   KeyRound,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Upload,
   Zap,
 } from "lucide-react";
 import { api, ApiError, type ModelPayload } from "../lib/api";
@@ -35,6 +37,7 @@ const ICONS: Record<string, typeof Sparkles> = {
   openai_video: Clapperboard,
   gemini_image: Gem,
   gemini_video: Gem,
+  comfyui: Cpu,
   generic: Braces,
   mock: FlaskConical,
 };
@@ -176,9 +179,14 @@ export default function Models() {
                 {channel.base_url ? <div className="channel-url">{channel.base_url}</div> : null}
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {channel.keys.length === 0 && channel.protocol !== "mock" && (
+                  {channel.keys.length === 0 && channel.protocol !== "mock" && channel.protocol !== "comfyui" && (
                     <div className="key-row" style={{ color: "var(--warn)" }}>
                       <AlertTriangle size={14} /> 还没有密钥，生成会失败
+                    </div>
+                  )}
+                  {channel.protocol === "comfyui" && channel.keys.length === 0 && (
+                    <div className="key-row" style={{ color: "var(--muted)" }}>
+                      <Cpu size={14} /> 本地原生直连（免密钥 · 并发上限 {channel.max_concurrency ?? 1}）
                     </div>
                   )}
                   {channel.keys.map((key) => (
@@ -196,7 +204,10 @@ export default function Models() {
                 </div>
 
                 <div className="channel-foot">
-                  <span className="panel-hint">{channel.models_count} 个模型</span>
+                  <span className="panel-hint">
+                    {channel.models_count} 个模型
+                    {channel.max_concurrency ? ` · 并发 ≤ ${channel.max_concurrency}` : ""}
+                  </span>
                   <span className="spacer" />
                   <Button
                     size="sm"
@@ -375,6 +386,7 @@ function ChannelModal({
   const [baseUrl, setBaseUrl] = useState("");
   const [note, setNote] = useState("");
   const [enabled, setEnabled] = useState(true);
+  const [maxConcurrency, setMaxConcurrency] = useState("");
   const [keysText, setKeysText] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -386,6 +398,7 @@ function ChannelModal({
       setBaseUrl(channel.base_url);
       setNote(channel.note);
       setEnabled(channel.enabled);
+      setMaxConcurrency(channel.max_concurrency ? String(channel.max_concurrency) : "");
       setKeysText("");
     } else {
       setName("");
@@ -393,6 +406,7 @@ function ChannelModal({
       setBaseUrl("https://api.openai.com/v1");
       setNote("");
       setEnabled(true);
+      setMaxConcurrency("");
       setKeysText("");
     }
   }, [open, channel]);
@@ -404,11 +418,19 @@ function ChannelModal({
     if (!channel) {
       setBaseUrl(item.base_url ?? "");
       if (!name) setName(item.label);
+      setMaxConcurrency(item.id === "comfyui" ? "1" : "");
     }
   };
 
   const save = async () => {
     if (!name.trim()) return toast("请填写渠道名称", "error");
+    const parsedConcurrency = maxConcurrency.trim() ? Number(maxConcurrency.trim()) : null;
+    if (
+      parsedConcurrency !== null &&
+      (!Number.isInteger(parsedConcurrency) || parsedConcurrency < 1 || parsedConcurrency > 16)
+    ) {
+      return toast("并发上限必须是 1~16 之间的整数", "error");
+    }
     setSaving(true);
     try {
       if (channel) {
@@ -418,6 +440,7 @@ function ChannelModal({
           base_url: baseUrl.trim(),
           note,
           enabled,
+          max_concurrency: parsedConcurrency,
         });
       } else {
         const keys = keysText
@@ -431,6 +454,7 @@ function ChannelModal({
           base_url: baseUrl.trim(),
           note,
           enabled,
+          max_concurrency: parsedConcurrency,
           keys,
         });
       }
@@ -490,7 +514,16 @@ function ChannelModal({
         </Field>
       </div>
 
-      <Field label="服务地址" hint={protocol === "mock" ? "演示渠道不需要地址" : "包含 /v1 等版本前缀"}>
+      <Field
+        label="服务地址"
+        hint={
+          protocol === "mock"
+            ? "演示渠道不需要地址"
+            : protocol === "comfyui"
+              ? "原版 ComfyUI 服务地址，默认 http://127.0.0.1:8188"
+              : "包含 /v1 等版本前缀"
+        }
+      >
         <input
           className="input"
           value={baseUrl}
@@ -501,20 +534,44 @@ function ChannelModal({
       </Field>
 
       {!channel && protocol !== "mock" && (
-        <Field label="API Key" hint="每行一个，可一次粘贴多个密钥组成密钥池">
+        <Field
+          label={protocol === "comfyui" ? "API Key（可选）" : "API Key"}
+          hint={
+            protocol === "comfyui"
+              ? "本机 ComfyUI 默认无需密钥，直接留空；如挂在鉴权反代后可填写"
+              : "每行一个，可一次粘贴多个密钥组成密钥池"
+          }
+        >
           <textarea
             className="textarea"
-            rows={3}
+            rows={protocol === "comfyui" ? 2 : 3}
             value={keysText}
             onChange={(event) => setKeysText(event.target.value)}
-            placeholder={"sk-xxxx\nsk-yyyy"}
+            placeholder={protocol === "comfyui" ? "无需密钥可留空" : "sk-xxxx\nsk-yyyy"}
           />
         </Field>
       )}
 
-      <Field label="备注">
-        <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="用途、计费方式等" />
-      </Field>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 180px", gap: 12 }}>
+        <Field label="备注">
+          <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="用途、计费方式等" />
+        </Field>
+        <Field
+          label="并发上限（可选）"
+          hint={protocol === "comfyui" ? "ComfyUI 默认 1（串行防爆显存）" : "留空跟随全局设置"}
+        >
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={16}
+            value={maxConcurrency}
+            onChange={(event) => setMaxConcurrency(event.target.value)}
+            placeholder={protocol === "comfyui" ? "1" : "默认"}
+            disabled={protocol === "mock"}
+          />
+        </Field>
+      </div>
 
       <div className="row">
         <Toggle checked={enabled} onChange={setEnabled} label="启用渠道" />
@@ -651,6 +708,7 @@ function ModelModal({
   const [discover, setDiscover] = useState<{ channel: string; models: string[] } | null>(null);
   const [overridesText, setOverridesText] = useState("{}");
   const [responseFormat, setResponseFormat] = useState<"url" | "b64_json">("url");
+  const workflowFileRef = useRef<HTMLInputElement | null>(null);
 
   const channel = channels.find((item) => item.id === form.channel_id);
   const doc = protocols.find((item) => item.id === channel?.protocol);
@@ -691,13 +749,66 @@ function ModelModal({
 
   useEffect(() => {
     if (!open || model) return;
-    if (channel?.protocol === "generic" && Object.keys(form.overrides ?? {}).length === 0 && doc?.template) {
+    if (
+      (channel?.protocol === "generic" || channel?.protocol === "comfyui") &&
+      Object.keys(form.overrides ?? {}).length === 0 &&
+      doc?.template
+    ) {
       const text = JSON.stringify(doc.template, null, 2);
       setOverridesText(text);
       setForm((current) => ({ ...current, overrides: doc.template as Record<string, unknown> }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channel?.protocol, open]);
+
+  const handleImportComfyWorkflow = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return toast("工作流文件必须是 JSON 对象", "error");
+      }
+      if (Array.isArray((parsed as Record<string, unknown>).nodes)) {
+        return toast("检测到界面格式工作流，请在 ComfyUI 选择「导出 (API)」(API Format) 后再导入", "error");
+      }
+      let nextOverrides: Record<string, unknown>;
+      if (
+        typeof (parsed as Record<string, unknown>).comfyui === "object" &&
+        (parsed as Record<string, unknown>).comfyui !== null
+      ) {
+        nextOverrides = parsed as Record<string, unknown>;
+      } else if (typeof (parsed as Record<string, unknown>).workflow === "object") {
+        nextOverrides = { comfyui: parsed };
+      } else {
+        let existingComfy: Record<string, unknown> = {};
+        try {
+          const cur = JSON.parse(overridesText);
+          if (cur && typeof cur.comfyui === "object" && cur.comfyui !== null) {
+            existingComfy = { ...(cur.comfyui as Record<string, unknown>) };
+          }
+        } catch {
+          /* ignore */
+        }
+        nextOverrides = {
+          comfyui: {
+            align: 32,
+            poll_interval: 2.0,
+            free_memory_on_switch: true,
+            ...existingComfy,
+            workflow: parsed,
+          },
+        };
+      }
+      setOverridesText(JSON.stringify(nextOverrides, null, 2));
+      setForm((current) => ({ ...current, overrides: nextOverrides }));
+      toast("已导入 ComfyUI 工作流模板（请确认 {{prompt}} 等占位符或 bindings）", "success");
+    } catch {
+      toast("无法解析所选 JSON 文件", "error");
+    } finally {
+      if (workflowFileRef.current) workflowFileRef.current.value = "";
+    }
+  };
 
   const params = useMemo(() => {
     const next: Record<string, string[]> = {};
@@ -820,13 +931,24 @@ function ModelModal({
             ))}
           </select>
         </Field>
-        <Field label="上游模型名" hint="站点文档里的 model id">
+        <Field
+          label="上游模型名"
+          hint={
+            channel?.protocol === "comfyui"
+              ? "本机模型文件名（对应 {{model}}），可点右侧「读取列表」扫描"
+              : "站点文档里的 model id"
+          }
+        >
           <input
             className="input"
             list="discovered-models"
             value={form.upstream_model}
             onChange={(event) => setForm({ ...form, upstream_model: event.target.value })}
-            placeholder="gpt-image-1 / gemini-2.5-flash-image"
+            placeholder={
+              channel?.protocol === "comfyui"
+                ? "z_image_turbo_int8_convrot.safetensors / Wan2.2-TI2V-5B-Q6_K.gguf"
+                : "gpt-image-1 / gemini-2.5-flash-image"
+            }
           />
           <datalist id="discovered-models">
             {(discover?.channel === form.channel_id ? discover.models : []).map((name) => (
@@ -973,11 +1095,44 @@ function ModelModal({
         </Field>
       )}
 
-      {(channel?.protocol === "generic" || Object.keys(form.overrides ?? {}).length > 0) && (
-        <Field label="自定义接口模板（JSON）" hint="仅自定义 JSON 渠道需要">
+      {(channel?.protocol === "generic" ||
+        channel?.protocol === "comfyui" ||
+        Object.keys(form.overrides ?? {}).length > 0) && (
+        <Field
+          label={
+            channel?.protocol === "comfyui"
+              ? "ComfyUI 工作流模板（API Format JSON）"
+              : "自定义接口模板（JSON）"
+          }
+          hint={
+            channel?.protocol === "comfyui"
+              ? "支持导入 ComfyUI「导出 (API)」JSON；占位符：{{prompt}} {{negative}} {{width}} {{height}} {{seed}} {{frames}} {{fps}} {{batch_size}} {{model}} {{first_frame}}"
+              : "仅自定义 JSON 渠道需要"
+          }
+        >
+          {channel?.protocol === "comfyui" && (
+            <div className="row" style={{ marginBottom: 6 }}>
+              <input
+                ref={workflowFileRef}
+                type="file"
+                accept=".json,application/json"
+                style={{ display: "none" }}
+                onChange={(event) => void handleImportComfyWorkflow(event.target.files?.[0])}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="soft"
+                icon={<Upload size={13} />}
+                onClick={() => workflowFileRef.current?.click()}
+              >
+                导入 ComfyUI API 工作流 JSON
+              </Button>
+            </div>
+          )}
           <textarea
             className="textarea code-textarea"
-            rows={8}
+            rows={channel?.protocol === "comfyui" ? 10 : 8}
             value={overridesText}
             onChange={(event) => setOverridesText(event.target.value)}
             spellCheck={false}

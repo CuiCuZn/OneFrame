@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
+import wave
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -228,10 +229,23 @@ def adopt_video_file(temp_path: Path) -> dict[str, Any]:
     return record
 
 
+def _probe_wav_duration_ms(source: Path) -> int:
+    try:
+        with wave.open(str(source), "rb") as wf:
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            if rate > 0 and frames > 0:
+                return int(round((frames / rate) * 1000))
+    except Exception:
+        return 0
+    return 0
+
+
 def probe_audio(source: Path) -> dict[str, Any]:
     ffprobe = media_tool("ffprobe")
     if not ffprobe:
-        return {}
+        wav_ms = _probe_wav_duration_ms(source) if source.suffix.lower() == ".wav" else 0
+        return {"duration_ms": wav_ms, "has_audio": wav_ms > 0} if wav_ms > 0 else {}
     command = [
         ffprobe, "-v", "quiet", "-print_format", "json",
         "-show_format", "-show_streams", str(source),
@@ -240,14 +254,50 @@ def probe_audio(source: Path) -> dict[str, Any]:
         result = subprocess.run(command, capture_output=True, timeout=30, check=False)
         payload = json.loads(result.stdout or b"{}")
     except (OSError, subprocess.SubprocessError, ValueError):
-        return {}
+        wav_ms = _probe_wav_duration_ms(source) if source.suffix.lower() == ".wav" else 0
+        return {"duration_ms": wav_ms, "has_audio": wav_ms > 0} if wav_ms > 0 else {}
     duration = 0.0
     try:
         duration = float(payload.get("format", {}).get("duration") or 0)
     except (TypeError, ValueError):
         duration = 0.0
     has_audio = any(s.get("codec_type") == "audio" for s in payload.get("streams", []))
-    return {"duration_ms": int(duration * 1000) if duration > 0 else 0, "has_audio": has_audio}
+    dur_ms = int(duration * 1000) if duration > 0 else 0
+    if dur_ms <= 0 and source.suffix.lower() == ".wav":
+        dur_ms = _probe_wav_duration_ms(source)
+        if dur_ms > 0:
+            has_audio = True
+    return {"duration_ms": dur_ms, "has_audio": has_audio}
+
+
+def save_audio_bytes(data: bytes, mime: str | None = None, ext_hint: str = ".wav") -> dict[str, Any]:
+    """Persist synthesized or uploaded audio bytes under MEDIA_DIR and probe exact duration."""
+
+    suffix = (ext_hint or ".wav").lower()
+    if not suffix.startswith("."):
+        suffix = f".{suffix}"
+    if suffix not in AUDIO_MIMES:
+        if mime:
+            for ext, m in AUDIO_MIMES.items():
+                if m == mime.lower():
+                    suffix = ext
+                    break
+        if suffix not in AUDIO_MIMES:
+            suffix = ".wav"
+    folder = _month_dir(config.MEDIA_DIR)
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    target = folder / f"{datetime.now(UTC):%d}-{digest}-{uuid.uuid4().hex[:6]}{suffix}"
+    target.write_bytes(data)
+    info = probe_audio(target)
+    return {
+        "path": target.relative_to(config.DATA_DIR).as_posix(),
+        "bytes": len(data),
+        "mime": mime or AUDIO_MIMES[suffix],
+        "width": None,
+        "height": None,
+        "duration_ms": info.get("duration_ms") or None,
+        "thumb_path": None,
+    }
 
 
 def adopt_audio_file(temp_path: Path) -> dict[str, Any]:
@@ -357,6 +407,36 @@ def extract_frame(source: Path, at_ms: int) -> bytes:
         return target.read_bytes()
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def extract_last_frame(source: Path, duration_ms: int | None = None) -> bytes:
+    """Extract the final frame of a video clip for seamless shot-to-shot relay."""
+
+    ffmpeg = media_tool("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("本机缺少 ffmpeg，无法抽取尾帧")
+    workdir = Path(tempfile.mkdtemp(prefix="oneframe-tail-", dir=config.DATA_DIR))
+    target = workdir / "tail.png"
+    try:
+        # Try seeking from EOF first so we accurately grab the last decoded frame.
+        command = [
+            ffmpeg, "-y", "-sseof", "-0.25", "-i", str(source),
+            "-vsync", "0", "-update", "1", str(target),
+        ]
+        try:
+            _run_media(command, 60, "抽取尾帧")
+        except ValueError:
+            pass
+        if target.exists() and target.stat().st_size > 0:
+            return target.read_bytes()
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    # Fallback: seek near the known or probed duration.
+    dur = int(duration_ms or 0)
+    if dur <= 0:
+        dur = int((probe_video(source) or {}).get("duration_ms") or 0)
+    return extract_frame(source, max(0, dur - 120))
 
 
 def make_cover(source: Path, at_ms: int, asset_id: str) -> Path:

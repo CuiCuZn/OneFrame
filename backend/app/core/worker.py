@@ -153,16 +153,53 @@ class JobRunner:
         self._scheduler: asyncio.Task | None = None
         self._running: dict[str, asyncio.Task] = {}
         self._running_modality: dict[str, str] = {}
+        self._running_channel: dict[str, str] = {}
+        self._channel_gates: dict[str, tuple[int, asyncio.Semaphore]] = {}
         self._image_gate = asyncio.Semaphore(config.IMAGE_WORKERS)
         self._video_gate = asyncio.Semaphore(config.VIDEO_WORKERS)
         self._stopping = False
         self._client: httpx.AsyncClient | None = None
+
+    @staticmethod
+    def _channel_limit(protocol: str | None, max_concurrency: Any) -> int | None:
+        """Resolve per-channel concurrency cap.
+
+        Priority: channel ``max_concurrency`` -> ``comfyui`` protocol default 1 ->
+        None (fall back to global image/video worker limits).
+        """
+        if max_concurrency not in (None, ""):
+            try:
+                value = int(max_concurrency)
+                if value > 0:
+                    return max(1, min(16, value))
+            except (TypeError, ValueError):
+                pass
+        if protocol == "comfyui":
+            return 1
+        return None
+
+    def _get_channel_gate(self, channel_id: str, limit: int) -> asyncio.Semaphore:
+        existing = self._channel_gates.get(channel_id)
+        if existing is not None:
+            prev_limit, gate = existing
+            if prev_limit == limit:
+                return gate
+            # Recreate only when idle so in-flight jobs release the same semaphore they acquired.
+            if not any(ch == channel_id for ch in self._running_channel.values()):
+                gate = asyncio.Semaphore(limit)
+                self._channel_gates[channel_id] = (limit, gate)
+            return gate
+        gate = asyncio.Semaphore(limit)
+        self._channel_gates[channel_id] = (limit, gate)
+        return gate
 
     # ── lifecycle ──────────────────────────────────────────────────────────
     async def start(self) -> None:
         self._stopping = False
         self._running.clear()
         self._running_modality.clear()
+        self._running_channel.clear()
+        self._channel_gates.clear()
         self._image_gate = asyncio.Semaphore(config.IMAGE_WORKERS)
         self._video_gate = asyncio.Semaphore(config.VIDEO_WORKERS)
         self._client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(180.0, connect=30.0))
@@ -211,6 +248,10 @@ class JobRunner:
     async def _tick(self) -> None:
         running_image = sum(1 for m in self._running_modality.values() if m != "video")
         running_video = sum(1 for m in self._running_modality.values() if m == "video")
+        running_by_channel: dict[str, int] = {}
+        for ch_id in self._running_channel.values():
+            if ch_id:
+                running_by_channel[ch_id] = running_by_channel.get(ch_id, 0) + 1
         with db.connect() as conn:
             def _limit(key: str, default: int) -> int:
                 raw = db.scalar(conn, "SELECT v FROM settings WHERE k = ?", (key,))
@@ -226,24 +267,37 @@ class JobRunner:
             if img_cap <= 0 and vid_cap <= 0:
                 return
             rows: list[dict] = []
+            select_sql = (
+                "SELECT j.id, j.modality, j.created_at, "
+                "COALESCE(NULLIF(j.channel_id, ''), m.channel_id, '') AS eff_channel_id, "
+                "c.protocol AS channel_protocol, "
+                "c.max_concurrency AS channel_max_concurrency "
+                "FROM jobs j "
+                "LEFT JOIN models m ON m.id = j.model_id "
+                "LEFT JOIN channels c ON c.id = COALESCE(NULLIF(j.channel_id, ''), m.channel_id) "
+            )
             if img_cap > 0:
                 rows.extend(
                     db.rows(
                         conn,
-                        "SELECT id, modality FROM jobs WHERE status = 'queued' AND modality != 'video' "
-                        "ORDER BY created_at LIMIT ?",
-                        (img_cap * 2,),
+                        select_sql
+                        + "WHERE j.status = 'queued' AND j.modality != 'video' "
+                        "ORDER BY j.created_at LIMIT ?",
+                        (max(16, img_cap * 4),),
                     )
                 )
             if vid_cap > 0:
                 rows.extend(
                     db.rows(
                         conn,
-                        "SELECT id, modality FROM jobs WHERE status = 'queued' AND modality = 'video' "
-                        "ORDER BY created_at LIMIT ?",
-                        (vid_cap * 2,),
+                        select_sql
+                        + "WHERE j.status = 'queued' AND j.modality = 'video' "
+                        "ORDER BY j.created_at LIMIT ?",
+                        (max(16, vid_cap * 4),),
                     )
                 )
+        # Preserve strict chronological FIFO across image & video jobs sharing a serial channel.
+        rows.sort(key=lambda r: (r.get("created_at") or "", r["id"]))
         for row in rows:
             job_id = row["id"]
             modality = row.get("modality") or "image"
@@ -252,29 +306,59 @@ class JobRunner:
             if modality == "video":
                 if vid_cap <= 0:
                     continue
-                vid_cap -= 1
             else:
                 if img_cap <= 0:
                     continue
+            ch_id = str(row.get("eff_channel_id") or "")
+            ch_limit = self._channel_limit(
+                row.get("channel_protocol"), row.get("channel_max_concurrency")
+            )
+            if ch_id and ch_limit is not None and running_by_channel.get(ch_id, 0) >= ch_limit:
+                continue
+            if modality == "video":
+                vid_cap -= 1
+            else:
                 img_cap -= 1
+            if ch_id:
+                running_by_channel[ch_id] = running_by_channel.get(ch_id, 0) + 1
             task = asyncio.create_task(self._run(job_id), name=f"job-{job_id}")
             self._running[job_id] = task
             self._running_modality[job_id] = modality
+            self._running_channel[job_id] = ch_id
 
             def _cleanup(_task, jid=job_id) -> None:
                 self._running.pop(jid, None)
                 self._running_modality.pop(jid, None)
+                self._running_channel.pop(jid, None)
 
             task.add_done_callback(_cleanup)
 
     # ── execution ──────────────────────────────────────────────────────────
     async def _run(self, job_id: str) -> None:
         with db.connect() as conn:
-            job = db.one(conn, "SELECT modality FROM jobs WHERE id = ?", (job_id,))
+            job = db.one(
+                conn,
+                "SELECT j.modality, "
+                "COALESCE(NULLIF(j.channel_id, ''), m.channel_id, '') AS eff_channel_id, "
+                "c.protocol AS channel_protocol, "
+                "c.max_concurrency AS channel_max_concurrency "
+                "FROM jobs j "
+                "LEFT JOIN models m ON m.id = j.model_id "
+                "LEFT JOIN channels c ON c.id = COALESCE(NULLIF(j.channel_id, ''), m.channel_id) "
+                "WHERE j.id = ?",
+                (job_id,),
+            )
         if not job:
             return
         gate = self._video_gate if job["modality"] == "video" else self._image_gate
-        async with gate:
+        ch_id = str(job.get("eff_channel_id") or "")
+        ch_limit = self._channel_limit(
+            job.get("channel_protocol"), job.get("channel_max_concurrency")
+        )
+        async with contextlib.AsyncExitStack() as stack:
+            if ch_id and ch_limit is not None:
+                await stack.enter_async_context(self._get_channel_gate(ch_id, ch_limit))
+            await stack.enter_async_context(gate)
             try:
                 await self._execute(job_id)
             except asyncio.CancelledError:

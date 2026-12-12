@@ -65,7 +65,7 @@ def test_catalog_presets_and_one_click_onboarding():
         }
         assert all(m["available"] is True for m in data["models"])
 
-        # Local ComfyUI preset uses auth_header=none and should be available without a key.
+        # Local ComfyUI preset uses native comfyui protocol (no key required, serial lock=1).
         local = client.post(
             "/api/channels/preset",
             json={
@@ -75,8 +75,10 @@ def test_catalog_presets_and_one_click_onboarding():
         )
         assert local.status_code == 200, local.text
         local_data = local.json()
-        assert local_data["created_models"] == 1
-        assert local_data["models"][0]["available"] is True
+        assert local_data["channel"]["protocol"] == "comfyui"
+        assert local_data["channel"]["max_concurrency"] == 1
+        assert local_data["created_models"] == 3
+        assert all(m["available"] is True for m in local_data["models"])
 
         # Unknown preset returns 404.
         bad = client.post("/api/channels/preset", json={"preset_id": "unknown_vendor"})

@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Bot,
   Check,
   Clapperboard,
   Download,
@@ -10,18 +11,24 @@ import {
   Film,
   Image as ImageIcon,
   Images,
+  Layers,
+  Link2,
   Loader2,
+  Mic,
   Pencil,
   Plus,
   Sparkles,
   Trash2,
+  Users,
   Video,
+  Volume2,
   Wand2,
+  Zap,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useInterval } from "../lib/hooks";
 import { useStore } from "../lib/store";
-import type { Asset, StoryboardData, StoryboardShot, StoryScene } from "../lib/types";
+import type { Asset, Model, StoryboardData, StoryboardShot, StoryCharacter, StoryScene } from "../lib/types";
 import { Badge, Button, EmptyState, Field, IconButton, Modal, PageHead } from "../components/ui";
 
 function fmtSeconds(ms: number): string {
@@ -60,10 +67,21 @@ export default function Director({
   const [videoModelId, setVideoModelId] = useState("");
   const [aspectRatio, setAspectRatio] = useState("16:9");
 
-  const [importOpen, setImportOpen] = useState(false);
+  const [importModal, setImportModal] = useState<{ open: boolean; mode: "ai" | "fountain" | "novel" }>({
+    open: false,
+    mode: "ai",
+  });
   const [sceneModal, setSceneModal] = useState<{ open: boolean; scene?: StoryScene }>({ open: false });
+  const [charactersOpen, setCharactersOpen] = useState(false);
+  const [batchModal, setBatchModal] = useState<{ open: boolean; mode: "keyframes" | "videos" }>({
+    open: false,
+    mode: "keyframes",
+  });
+  const [batchTtsOpen, setBatchTtsOpen] = useState(false);
   const [pickerShot, setPickerShot] = useState<StoryboardShot | null>(null);
   const [pendingJobs, setPendingJobs] = useState<Record<string, string>>({}); // shotId -> jobId
+  const [relayingShotId, setRelayingShotId] = useState<string | null>(null);
+  const [ttsShotId, setTtsShotId] = useState<string | null>(null);
 
   const imageModels = useMemo(
     () => models.filter((m) => m.modality === "image" && m.available),
@@ -276,6 +294,56 @@ export default function Director({
     onGoStudio();
   };
 
+  const relayPrevTail = async (shot: StoryboardShot) => {
+    if (!resolvedProjectId) return;
+    setRelayingShotId(shot.id);
+    try {
+      await api.storyboard.relayPrevTail(resolvedProjectId, shot.id);
+      await loadBoard(true);
+      toast(`已抽取上一镜尾帧并设为镜头 #${shot.shot_no} 首帧`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "尾帧抽取失败", "error");
+    } finally {
+      setRelayingShotId(null);
+    }
+  };
+
+  const generateShotTts = async (shot: StoryboardShot) => {
+    if (!resolvedProjectId) return;
+    if (!shot.dialogue.trim()) {
+      toast("请先给该镜头填写对白或旁白文本", "error");
+      return;
+    }
+    setTtsShotId(shot.id);
+    try {
+      const res = await api.storyboard.generateShotTts(resolvedProjectId, shot.id, {
+        sync_duration: true,
+      });
+      await loadBoard(true);
+      const sec = res.duration_ms > 0 ? `${(res.duration_ms / 1000).toFixed(2)}s` : "已保存";
+      toast(
+        `镜头 #${shot.shot_no} 配音完成（${sec}，镜头时长已同步为 ${(res.synced_shot_duration_ms / 1000).toFixed(1)}s）`,
+        "success",
+      );
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "配音生成失败", "error");
+    } finally {
+      setTtsShotId(null);
+    }
+  };
+
+  const orderedShots = useMemo(
+    () => (board ? board.scenes.flatMap((s) => s.shots) : []),
+    [board],
+  );
+  const prevShotMap = useMemo(() => {
+    const map = new Map<string, StoryboardShot | null>();
+    orderedShots.forEach((s, idx) => {
+      map.set(s.id, idx > 0 ? orderedShots[idx - 1] : null);
+    });
+    return map;
+  }, [orderedShots]);
+
   if (projects.length === 0) {
     return (
       <>
@@ -320,7 +388,25 @@ export default function Director({
                 </option>
               ))}
             </select>
-            <Button variant="ghost" icon={<FileUp size={15} />} onClick={() => setImportOpen(true)}>
+            <Button
+              variant="ghost"
+              icon={<Users size={15} />}
+              onClick={() => setCharactersOpen(true)}
+            >
+              角色档案 ({board?.character_count ?? 0})
+            </Button>
+            <Button
+              variant="soft"
+              icon={<Bot size={15} />}
+              onClick={() => setImportModal({ open: true, mode: "ai" })}
+            >
+              AI 智能拆剧本
+            </Button>
+            <Button
+              variant="ghost"
+              icon={<FileUp size={15} />}
+              onClick={() => setImportModal({ open: true, mode: "fountain" })}
+            >
               导入剧本 / 小说
             </Button>
             {board && board.scene_count > 0 && (
@@ -350,11 +436,22 @@ export default function Director({
             title="该项目还没有剧本或场次"
             description="可以一键导入 Fountain 剧本或小说段落自动拆分场次与初始镜头，也可以手动创建第一场。"
             action={
-              <div className="row" style={{ gap: 8 }}>
-                <Button variant="primary" icon={<FileUp size={15} />} onClick={() => setImportOpen(true)}>
+              <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+                <Button
+                  variant="primary"
+                  icon={<Bot size={15} />}
+                  onClick={() => setImportModal({ open: true, mode: "ai" })}
+                >
+                  AI 智能拆剧本
+                </Button>
+                <Button
+                  variant="soft"
+                  icon={<FileUp size={15} />}
+                  onClick={() => setImportModal({ open: true, mode: "fountain" })}
+                >
                   导入剧本 / 小说
                 </Button>
-                <Button variant="soft" icon={<Plus size={15} />} onClick={() => setSceneModal({ open: true })}>
+                <Button variant="ghost" icon={<Plus size={15} />} onClick={() => setSceneModal({ open: true })}>
                   手动新建场次
                 </Button>
               </div>
@@ -485,6 +582,33 @@ export default function Director({
                     <option value="3:2">3:2 电影感</option>
                     <option value="1:1">1:1 方形</option>
                   </select>
+
+                  <span className="spacer" />
+
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    icon={<Layers size={13} />}
+                    onClick={() => setBatchModal({ open: true, mode: "keyframes" })}
+                  >
+                    批量生首帧
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    icon={<Volume2 size={13} />}
+                    onClick={() => setBatchTtsOpen(true)}
+                  >
+                    批量配音
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    icon={<Zap size={13} />}
+                    onClick={() => setBatchModal({ open: true, mode: "videos" })}
+                  >
+                    批量首帧转视频
+                  </Button>
                 </div>
 
                 {activeScene.shots.length === 0 ? (
@@ -502,23 +626,38 @@ export default function Director({
                   </div>
                 ) : (
                   <div className="shot-list">
-                    {activeScene.shots.map((shot, idx) => (
-                      <ShotCard
-                        key={shot.id}
-                        shot={shot}
-                        index={idx}
-                        total={activeScene.shots.length}
-                        grammar={grammar}
-                        generating={Boolean(pendingJobs[shot.id])}
-                        onSave={(patchBody) => void updateShot(shot, patchBody)}
-                        onMove={(delta) => void moveShot(shot, delta)}
-                        onDelete={() => void removeShot(shot)}
-                        onGenerateImage={() => void generateShot(shot, "image")}
-                        onGenerateVideo={() => void generateShot(shot, "video")}
-                        onOpenPicker={() => setPickerShot(shot)}
-                        onSendStudio={() => sendShotToStudio(shot)}
-                      />
-                    ))}
+                    {activeScene.shots.map((shot, idx) => {
+                      const prevShot = prevShotMap.get(shot.id) ?? null;
+                      const prevHasVideo = Boolean(
+                        prevShot &&
+                          (prevShot.hero_asset?.kind === "video" ||
+                            prevShot.candidates.some((c) => c.kind === "video")),
+                      );
+                      return (
+                        <ShotCard
+                          key={shot.id}
+                          shot={shot}
+                          index={idx}
+                          total={activeScene.shots.length}
+                          grammar={grammar}
+                          characters={board.characters ?? []}
+                          generating={Boolean(pendingJobs[shot.id])}
+                          relaying={relayingShotId === shot.id}
+                          ttsBusy={ttsShotId === shot.id}
+                          canRelayPrevTail={Boolean(prevShot)}
+                          prevHasVideo={prevHasVideo}
+                          onSave={(patchBody) => void updateShot(shot, patchBody)}
+                          onMove={(delta) => void moveShot(shot, delta)}
+                          onDelete={() => void removeShot(shot)}
+                          onGenerateImage={() => void generateShot(shot, "image")}
+                          onGenerateVideo={() => void generateShot(shot, "video")}
+                          onGenerateTts={() => void generateShotTts(shot)}
+                          onRelayPrevTail={() => void relayPrevTail(shot)}
+                          onOpenPicker={() => setPickerShot(shot)}
+                          onSendStudio={() => sendShotToStudio(shot)}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </>
@@ -528,12 +667,56 @@ export default function Director({
       )}
 
       <ImportScriptModal
-        open={importOpen}
+        open={importModal.open}
+        initialMode={importModal.mode}
         projectId={resolvedProjectId}
-        onClose={() => setImportOpen(false)}
+        onClose={() => setImportModal((cur) => ({ ...cur, open: false }))}
         onImported={async () => {
-          setImportOpen(false);
+          setImportModal((cur) => ({ ...cur, open: false }));
           await loadBoard();
+        }}
+      />
+
+      <CharactersModal
+        open={charactersOpen}
+        projectId={resolvedProjectId}
+        characters={board?.characters ?? []}
+        onClose={() => setCharactersOpen(false)}
+        onChanged={async () => {
+          await loadBoard(true);
+        }}
+      />
+
+      <BatchGenerateModal
+        open={batchModal.open}
+        initialMode={batchModal.mode}
+        projectId={resolvedProjectId}
+        activeScene={activeScene}
+        imageModels={imageModels}
+        videoModels={videoModels}
+        defaultImageModelId={imageModelId}
+        defaultVideoModelId={videoModelId}
+        defaultAspectRatio={aspectRatio}
+        onClose={() => setBatchModal((cur) => ({ ...cur, open: false }))}
+        onQueued={(items) => {
+          setPendingJobs((current) => {
+            const next = { ...current };
+            for (const item of items) next[item.shot_id] = item.job_id;
+            return next;
+          });
+          void refreshActiveJobs();
+          setBatchModal((cur) => ({ ...cur, open: false }));
+        }}
+      />
+
+      <BatchTtsModal
+        open={batchTtsOpen}
+        projectId={resolvedProjectId}
+        activeScene={activeScene}
+        onClose={() => setBatchTtsOpen(false)}
+        onDone={async (nextBoard) => {
+          setBoard(nextBoard);
+          setBatchTtsOpen(false);
         }}
       />
 
@@ -571,12 +754,19 @@ function ShotCard({
   index,
   total,
   grammar,
+  characters,
   generating,
+  relaying,
+  ttsBusy,
+  canRelayPrevTail,
+  prevHasVideo,
   onSave,
   onMove,
   onDelete,
   onGenerateImage,
   onGenerateVideo,
+  onGenerateTts,
+  onRelayPrevTail,
   onOpenPicker,
   onSendStudio,
 }: {
@@ -584,26 +774,45 @@ function ShotCard({
   index: number;
   total: number;
   grammar: StoryboardData["grammar"];
+  characters: StoryCharacter[];
   generating: boolean;
+  relaying: boolean;
+  ttsBusy: boolean;
+  canRelayPrevTail: boolean;
+  prevHasVideo: boolean;
   onSave: (patchBody: Parameters<typeof api.storyboard.patchShot>[2]) => void;
   onMove: (delta: -1 | 1) => void;
   onDelete: () => void;
   onGenerateImage: () => void;
   onGenerateVideo: () => void;
+  onGenerateTts: () => void;
+  onRelayPrevTail: () => void;
   onOpenPicker: () => void;
   onSendStudio: () => void;
 }) {
   const [title, setTitle] = useState(shot.title);
   const [prompt, setPrompt] = useState(shot.prompt);
+  const [videoPrompt, setVideoPrompt] = useState(shot.video_prompt ?? "");
+  const [speaker, setSpeaker] = useState(shot.speaker ?? "");
   const [dialogue, setDialogue] = useState(shot.dialogue);
   const [durationSec, setDurationSec] = useState((shot.duration_ms / 1000).toFixed(1));
 
   useEffect(() => {
     setTitle(shot.title);
     setPrompt(shot.prompt);
+    setVideoPrompt(shot.video_prompt ?? "");
+    setSpeaker(shot.speaker ?? "");
     setDialogue(shot.dialogue);
     setDurationSec((shot.duration_ms / 1000).toFixed(1));
-  }, [shot.id, shot.title, shot.prompt, shot.dialogue, shot.duration_ms]);
+  }, [
+    shot.id,
+    shot.title,
+    shot.prompt,
+    shot.video_prompt,
+    shot.speaker,
+    shot.dialogue,
+    shot.duration_ms,
+  ]);
 
   const commitText = () => {
     const parsed = Number(durationSec.trim());
@@ -613,12 +822,16 @@ function ShotCard({
     if (
       title !== shot.title ||
       prompt !== shot.prompt ||
+      videoPrompt !== (shot.video_prompt ?? "") ||
+      speaker !== (shot.speaker ?? "") ||
       dialogue !== shot.dialogue ||
       ms !== shot.duration_ms
     ) {
-      onSave({ title, prompt, dialogue, duration_ms: ms });
+      onSave({ title, prompt, video_prompt: videoPrompt, speaker, dialogue, duration_ms: ms });
     }
   };
+
+  const speakerListId = `speakers-${shot.id}`;
 
   return (
     <article className="shot-card panel">
@@ -724,16 +937,52 @@ function ShotCard({
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onBlur={commitText}
-          placeholder="画面描述 / 视觉提示词（人物动作、构图、光线、场景细节）…"
+          placeholder="首帧画面词（静态构图、人物固定外貌特征、环境光影）…"
         />
 
-        <input
-          className="input shot-dialogue-input"
-          value={dialogue}
-          onChange={(e) => setDialogue(e.target.value)}
+        <textarea
+          className="textarea shot-prompt-area"
+          rows={2}
+          value={videoPrompt}
+          onChange={(e) => setVideoPrompt(e.target.value)}
           onBlur={commitText}
-          placeholder="对白 / 旁白 / 音效备注（可选）"
+          placeholder="图生视频动态词（动作演进、表情微动、镜头运动轨迹，留空则沿用首帧画面词）…"
         />
+
+        <div style={{ display: "grid", gridTemplateColumns: "130px 1fr", gap: 8 }}>
+          <input
+            className="input shot-dialogue-input"
+            list={speakerListId}
+            value={speaker}
+            onChange={(e) => setSpeaker(e.target.value)}
+            onBlur={commitText}
+            placeholder="说话人 / 旁白"
+          />
+          <datalist id={speakerListId}>
+            <option value="旁白" />
+            {characters.map((ch) => (
+              <option key={ch.id} value={ch.name} />
+            ))}
+          </datalist>
+          <input
+            className="input shot-dialogue-input"
+            value={dialogue}
+            onChange={(e) => setDialogue(e.target.value)}
+            onBlur={commitText}
+            placeholder="对白 / 旁白文本（可选）"
+          />
+        </div>
+
+        {shot.audio_asset && (
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <Badge tone="ok">已配音</Badge>
+            <audio
+              controls
+              src={shot.audio_asset.url}
+              style={{ flex: 1, height: 30, maxWidth: 360 }}
+            />
+          </div>
+        )}
 
         <div className="shot-actions">
           <Button
@@ -754,6 +1003,28 @@ function ShotCard({
           >
             {shot.hero_asset?.kind === "image" ? "首帧生视频" : "生成视频"}
           </Button>
+          <Button
+            size="sm"
+            variant={dialogue.trim() ? "soft" : "ghost"}
+            icon={<Mic size={13} />}
+            loading={ttsBusy}
+            onClick={onGenerateTts}
+            title="根据对白与说话人音色生成 TTS 配音并同步时长"
+          >
+            {shot.audio_asset ? "重配音" : "生成配音"}
+          </Button>
+          {canRelayPrevTail && (
+            <Button
+              size="sm"
+              variant={prevHasVideo ? "soft" : "ghost"}
+              icon={<Link2 size={13} />}
+              loading={relaying}
+              onClick={onRelayPrevTail}
+              title={prevHasVideo ? "抽取上一镜视频末帧设为本镜首帧" : "上一镜出视频后可抽取尾帧接力"}
+            >
+              借上镜尾帧
+            </Button>
+          )}
           <Button size="sm" variant="ghost" icon={<Images size={13} />} onClick={onOpenPicker}>
             挑片 / 绑定 ({shot.candidates.length})
           </Button>
@@ -768,22 +1039,33 @@ function ShotCard({
 
 function ImportScriptModal({
   open,
+  initialMode,
   projectId,
   onClose,
   onImported,
 }: {
   open: boolean;
+  initialMode: "ai" | "fountain" | "novel";
   projectId: string;
   onClose: () => void;
   onImported: () => Promise<void>;
 }) {
-  const { toast } = useStore();
-  const [mode, setMode] = useState<"fountain" | "novel">("fountain");
+  const { catalog, settings, toast } = useStore();
+  const [mode, setMode] = useState<"ai" | "fountain" | "novel">(initialMode);
   const [text, setText] = useState("");
   const [autoShots, setAutoShots] = useState(true);
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [style, setStyle] = useState("cinematic");
+  const [targetDuration, setTargetDuration] = useState("3.5");
+  const [maxScenes, setMaxScenes] = useState("6");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) setMode(initialMode);
+  }, [open, initialMode]);
+
+  const llmReady = Boolean((settings.llm_base_url || "").trim() && (settings.llm_model || "").trim());
 
   const handleFile = async (files: FileList | null) => {
     const file = files?.[0];
@@ -794,20 +1076,36 @@ function ImportScriptModal({
   };
 
   const submit = async () => {
-    if (!text.trim()) return toast("请先粘贴或选择剧本文本", "error");
+    if (!text.trim()) return toast("请先粘贴或选择故事/剧本文本", "error");
     setBusy(true);
     try {
-      const res = await api.storyboard.importScript(projectId, {
-        mode,
-        text,
-        auto_shots: autoShots,
-        replace_existing: replaceExisting,
-      });
-      toast(`已导入 ${res.imported_scenes} 个场次、${res.imported_shots} 个初始镜头`, "success");
+      if (mode === "ai") {
+        const dur = Math.max(2, Math.min(12, Number(targetDuration) || 3.5));
+        const scenesCap = Math.max(1, Math.min(20, Math.round(Number(maxScenes) || 6)));
+        const res = await api.storyboard.aiBreakdown(projectId, {
+          text,
+          style,
+          target_shot_duration_s: dur,
+          replace_existing: replaceExisting,
+          max_scenes: scenesCap,
+        });
+        toast(
+          `AI 拆镜完成（${res.model}）：提取 ${res.imported_characters} 个角色、${res.imported_scenes} 个场次、${res.imported_shots} 个镜头`,
+          "success",
+        );
+      } else {
+        const res = await api.storyboard.importScript(projectId, {
+          mode,
+          text,
+          auto_shots: autoShots,
+          replace_existing: replaceExisting,
+        });
+        toast(`已导入 ${res.imported_scenes} 个场次、${res.imported_shots} 个初始镜头`, "success");
+      }
       setText("");
       await onImported();
     } catch (error) {
-      toast(error instanceof ApiError ? error.message : "导入失败", "error");
+      toast(error instanceof ApiError ? error.message : "处理失败", "error");
     } finally {
       setBusy(false);
     }
@@ -816,10 +1114,14 @@ function ImportScriptModal({
   return (
     <Modal
       open={open}
-      title="导入剧本或小说"
-      subtitle="支持标准 Fountain 剧本（INT./EXT./内景/外景）或按段落拆分小说大纲"
+      title={mode === "ai" ? "AI 智能拆剧本与分镜" : "导入剧本或小说"}
+      subtitle={
+        mode === "ai"
+          ? "调用设置的 LLM 自动提取角色外貌档案、分场剧本，以及每个镜头的首帧图词、动态运镜词与对白"
+          : "支持标准 Fountain 剧本（INT./EXT./内景/外景）或按段落拆分小说大纲"
+      }
       onClose={onClose}
-      width={680}
+      width={720}
       footer={
         <>
           <Button variant="ghost" onClick={() => fileRef.current?.click()} style={{ marginRight: "auto" }}>
@@ -830,37 +1132,86 @@ function ImportScriptModal({
             取消
           </Button>
           <Button variant="primary" loading={busy} onClick={() => void submit()}>
-            解析并导入
+            {mode === "ai" ? "开始 AI 拆镜" : "解析并导入"}
           </Button>
         </>
       }
     >
-      <div className="row" style={{ gap: 12, marginBottom: 10 }}>
+      <div className="row" style={{ gap: 14, marginBottom: 10, flexWrap: "wrap" }}>
+        <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+          <input type="radio" checked={mode === "ai"} onChange={() => setMode("ai")} />
+          AI 智能拆剧本（LLM）
+        </label>
         <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer" }}>
           <input type="radio" checked={mode === "fountain"} onChange={() => setMode("fountain")} />
           Fountain 剧本格式
         </label>
         <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer" }}>
           <input type="radio" checked={mode === "novel"} onChange={() => setMode("novel")} />
-          小说 / 大纲纯文本
+          小说 / 大纲按段快拆
         </label>
+        {mode === "ai" && (
+          <>
+            <span className="spacer" />
+            <Badge tone={llmReady ? "ok" : "warn"}>
+              {llmReady ? `模型：${settings.llm_model}` : "尚未配置 LLM（请先到设置页填写）"}
+            </Badge>
+          </>
+        )}
       </div>
+
+      {mode === "ai" && (
+        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
+          <Field label="画面视觉风格">
+            <select className="select" value={style} onChange={(e) => setStyle(e.target.value)}>
+              {(catalog?.styles ?? [{ id: "none", name: "默认电影感", zh: "", en: "" }]).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="目标单镜时长（秒）">
+            <select className="select" value={targetDuration} onChange={(e) => setTargetDuration(e.target.value)}>
+              <option value="2.5">2.5s（快节奏 / 8G 安全档）</option>
+              <option value="3.5">3.5s（标准短片）</option>
+              <option value="4.0">4.0s（叙事镜头）</option>
+              <option value="5.0">5.0s（舒缓长镜）</option>
+            </select>
+          </Field>
+          <Field label="最大场次数">
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={20}
+              value={maxScenes}
+              onChange={(e) => setMaxScenes(e.target.value)}
+            />
+          </Field>
+        </div>
+      )}
+
       <textarea
         className="textarea"
         rows={10}
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={
-          mode === "fountain"
-            ? "# 第一章 雨夜\n\nINT. 霓虹侦探事务所 - 夜\n雨滴敲打百叶窗，林舟点燃台灯，审视桌上的旧照片。\n\nEXT. 潮湿小巷 - 夜\n霓虹灯倒映在积水中，黑衣人快步走入雾中。"
-            : "第一章 初遇\n\n雨夜的街头霓虹闪烁，女孩撑着透明雨伞在站台等人。\n\n列车缓缓驶入，车窗反射出她的侧脸。"
+          mode === "ai"
+            ? "直接粘贴 200~3000 字的小说段落、短剧脚本或创意梗概，AI 将自动提取固定角色外貌、分场脚本与逐镜首帧图词/动态运镜词/对白…"
+            : mode === "fountain"
+              ? "# 第一章 雨夜\n\nINT. 霓虹侦探事务所 - 夜\n雨滴敲打百叶窗，林舟点燃台灯，审视桌上的旧照片。\n\nEXT. 潮湿小巷 - 夜\n霓虹灯倒映在积水中，黑衣人快步走入雾中。"
+              : "第一章 初遇\n\n雨夜的街头霓虹闪烁，女孩撑着透明雨伞在站台等人。\n\n列车缓缓驶入，车窗反射出她的侧脸。"
         }
       />
-      <div className="row" style={{ gap: 16, marginTop: 10, fontSize: 12 }}>
-        <label className="row" style={{ gap: 6, cursor: "pointer" }}>
-          <input type="checkbox" checked={autoShots} onChange={(e) => setAutoShots(e.target.checked)} />
-          按场次段落自动拆出初始镜头草稿
-        </label>
+      <div className="row" style={{ gap: 16, marginTop: 10, fontSize: 12, flexWrap: "wrap" }}>
+        {mode !== "ai" && (
+          <label className="row" style={{ gap: 6, cursor: "pointer" }}>
+            <input type="checkbox" checked={autoShots} onChange={(e) => setAutoShots(e.target.checked)} />
+            按场次段落自动拆出初始镜头草稿
+          </label>
+        )}
         <label className="row" style={{ gap: 6, cursor: "pointer" }}>
           <input
             type="checkbox"
@@ -868,6 +1219,573 @@ function ImportScriptModal({
             onChange={(e) => setReplaceExisting(e.target.checked)}
           />
           清空本项目已有场次后再导入
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
+function BatchGenerateModal({
+  open,
+  initialMode,
+  projectId,
+  activeScene,
+  imageModels,
+  videoModels,
+  defaultImageModelId,
+  defaultVideoModelId,
+  defaultAspectRatio,
+  onClose,
+  onQueued,
+}: {
+  open: boolean;
+  initialMode: "keyframes" | "videos";
+  projectId: string;
+  activeScene: StoryScene | null;
+  imageModels: Model[];
+  videoModels: Model[];
+  defaultImageModelId: string;
+  defaultVideoModelId: string;
+  defaultAspectRatio: string;
+  onClose: () => void;
+  onQueued: (items: { shot_id: string; job_id: string }[]) => void;
+}) {
+  const { toast } = useStore();
+  const [mode, setMode] = useState<"keyframes" | "videos">(initialMode);
+  const [scope, setScope] = useState<"all" | "scene">("all");
+  const [modelId, setModelId] = useState("");
+  const [aspectRatio, setAspectRatio] = useState(defaultAspectRatio);
+  const [resolution, setResolution] = useState("1K");
+  const [duration, setDuration] = useState("");
+  const [skipExisting, setSkipExisting] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const list = mode === "keyframes" ? imageModels : videoModels;
+  const selectedModel = list.find((m) => m.id === modelId) ?? list[0] ?? null;
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(initialMode);
+    setAspectRatio(defaultAspectRatio);
+    setScope("all");
+    setSkipExisting(true);
+    setDuration("");
+    const nextId =
+      initialMode === "keyframes"
+        ? defaultImageModelId || imageModels[0]?.id || ""
+        : defaultVideoModelId || videoModels[0]?.id || "";
+    setModelId(nextId);
+  }, [open, initialMode, defaultAspectRatio, defaultImageModelId, defaultVideoModelId, imageModels, videoModels]);
+
+  useEffect(() => {
+    if (!open) return;
+    const candidates = mode === "keyframes" ? imageModels : videoModels;
+    if (!candidates.some((m) => m.id === modelId)) {
+      setModelId(candidates[0]?.id ?? "");
+    }
+    if (mode === "keyframes") {
+      setResolution("1K");
+    } else {
+      const m = candidates.find((item) => item.id === modelId) ?? candidates[0];
+      const allowed = m?.params?.resolution ?? [];
+      setResolution(allowed[0] ?? "480p");
+    }
+  }, [mode, open, modelId, imageModels, videoModels]);
+
+  const submit = async () => {
+    if (!modelId) {
+      return toast(mode === "keyframes" ? "请先选择可用图像模型" : "请先选择可用视频模型", "error");
+    }
+    setBusy(true);
+    try {
+      const res = await api.storyboard.batchGenerate(projectId, {
+        mode,
+        model_id: modelId,
+        scene_id: scope === "scene" && activeScene ? activeScene.id : null,
+        aspect_ratio: aspectRatio,
+        resolution,
+        duration: mode === "videos" && duration ? Number(duration) : null,
+        skip_existing: skipExisting,
+      });
+      if (res.queued === 0) {
+        const firstReason = res.skipped_items[0]?.reason;
+        toast(
+          `没有需要排队的镜头（跳过 ${res.skipped} 个${firstReason ? `：${firstReason}` : ""}）`,
+          "info",
+        );
+      } else {
+        toast(
+          `已按分镜顺序提交 ${res.queued} 个${mode === "keyframes" ? "首帧生图" : "首帧转视频"}任务（跳过 ${res.skipped} 个），本地 ComfyUI 将自动串行执行`,
+          "success",
+        );
+      }
+      onQueued(res.items);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "批量提交失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const videoResOptions = selectedModel?.params?.resolution ?? ["480p", "720p"];
+  const videoDurOptions = selectedModel?.params?.duration ?? ["2", "3", "4", "5"];
+
+  return (
+    <Modal
+      open={open}
+      title={mode === "keyframes" ? "批量生成首帧图" : "批量首帧转视频"}
+      subtitle="按场次与分镜顺序排入本地任务队列；ComfyUI 渠道自动开启串行并发锁，避免 8GB 显存 OOM"
+      onClose={onClose}
+      width={560}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} onClick={() => void submit()}>
+            加入队列执行
+          </Button>
+        </>
+      }
+    >
+      <div className="row" style={{ gap: 14, marginBottom: 12 }}>
+        <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+          <input type="radio" checked={mode === "keyframes"} onChange={() => setMode("keyframes")} />
+          阶段 1：批量生首帧图
+        </label>
+        <label className="row" style={{ gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+          <input type="radio" checked={mode === "videos"} onChange={() => setMode("videos")} />
+          阶段 2：批量首帧转视频
+        </label>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        <Field label="执行范围">
+          <select className="select" value={scope} onChange={(e) => setScope(e.target.value as "all" | "scene")}>
+            <option value="all">全部场次</option>
+            {activeScene && <option value="scene">仅当前场次（第 {activeScene.scene_no} 场）</option>}
+          </select>
+        </Field>
+        <Field label={mode === "keyframes" ? "图像模型" : "视频模型"}>
+          <select className="select" value={modelId} onChange={(e) => setModelId(e.target.value)}>
+            {list.length === 0 && <option value="">无可用模型</option>}
+            {list.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="画幅比例">
+          <select className="select" value={aspectRatio} onChange={(e) => setAspectRatio(e.target.value)}>
+            <option value="16:9">16:9 宽银幕</option>
+            <option value="9:16">9:16 竖屏</option>
+            <option value="3:2">3:2 电影感</option>
+            <option value="1:1">1:1 方形</option>
+          </select>
+        </Field>
+        {mode === "keyframes" ? (
+          <Field label="清晰度">
+            <select className="select" value={resolution} onChange={(e) => setResolution(e.target.value)}>
+              <option value="1K">1K（本地推荐）</option>
+              <option value="2K">2K</option>
+              <option value="4K">4K</option>
+            </select>
+          </Field>
+        ) : (
+          <Field label="视频分辨率">
+            <select className="select" value={resolution} onChange={(e) => setResolution(e.target.value)}>
+              {videoResOptions.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+      </div>
+
+      {mode === "videos" && (
+        <Field label="视频时长" hint="默认按各镜头的设定时长自动匹配最接近档位">
+          <select className="select" value={duration} onChange={(e) => setDuration(e.target.value)}>
+            <option value="">按每镜设定时长自动匹配</option>
+            {videoDurOptions.map((opt) => (
+              <option key={opt} value={opt}>
+                统一 {opt} 秒
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+
+      <label className="row" style={{ gap: 8, marginTop: 10, fontSize: 12.5, cursor: "pointer" }}>
+        <input
+          type="checkbox"
+          checked={skipExisting}
+          onChange={(e) => setSkipExisting(e.target.checked)}
+        />
+        {mode === "keyframes"
+          ? "跳过已有主画面的镜头（避免重复生成）"
+          : "跳过已有视频成片的镜头（仅对已有首帧图但未出视频的镜头生成）"}
+      </label>
+    </Modal>
+  );
+}
+
+function CharactersModal({
+  open,
+  projectId,
+  characters,
+  onClose,
+  onChanged,
+}: {
+  open: boolean;
+  projectId: string;
+  characters: StoryCharacter[];
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const { toast } = useStore();
+  const [name, setName] = useState("");
+  const [appearance, setAppearance] = useState("");
+  const [voicePreset, setVoicePreset] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [pool, setPool] = useState<Asset[]>([]);
+  const [audioPool, setAudioPool] = useState<Asset[]>([]);
+
+  useEffect(() => {
+    if (!open || !projectId) return;
+    api.assets
+      .list({ project_id: projectId, kind: "image", limit: 40 })
+      .then((res) => setPool(res.items))
+      .catch(() => setPool([]));
+    api.assets
+      .list({ project_id: projectId, kind: "audio", limit: 40 })
+      .then((res) => setAudioPool(res.items))
+      .catch(() => setAudioPool([]));
+  }, [open, projectId]);
+
+  const addCharacter = async () => {
+    if (!name.trim()) return toast("请填写角色名称", "error");
+    setSaving(true);
+    try {
+      await api.storyboard.createCharacter(projectId, {
+        name: name.trim(),
+        appearance: appearance.trim(),
+        voice_preset: voicePreset.trim(),
+      });
+      setName("");
+      setAppearance("");
+      setVoicePreset("");
+      await onChanged();
+      toast("角色已添加到档案", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "添加失败", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateChar = async (char: StoryCharacter, body: Parameters<typeof api.storyboard.patchCharacter>[2]) => {
+    try {
+      await api.storyboard.patchCharacter(projectId, char.id, body);
+      await onChanged();
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "更新角色失败", "error");
+    }
+  };
+
+  const removeChar = async (char: StoryCharacter) => {
+    if (!window.confirm(`删除角色「${char.name}」？`)) return;
+    try {
+      await api.storyboard.deleteCharacter(projectId, char.id);
+      await onChanged();
+      toast("角色已删除");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除失败", "error");
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="角色档案表"
+      subtitle="统一管理跨镜头人物固定外貌设定、音色标签与角色参考图（供 AI 拆镜、首帧一致性与后续 TTS 配音复用）"
+      onClose={onClose}
+      width={760}
+      footer={
+        <Button variant="primary" onClick={onClose}>
+          完成
+        </Button>
+      }
+    >
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {characters.length === 0 ? (
+          <p className="panel-hint">
+            当前项目还没有角色档案。运行「AI 智能拆剧本」会自动提取主要角色，也可以在下方手动添加。
+          </p>
+        ) : (
+          characters.map((ch) => (
+            <CharacterRow
+              key={ch.id}
+              char={ch}
+              pool={pool}
+              audioPool={audioPool}
+              onSave={(body) => void updateChar(ch, body)}
+              onDelete={() => void removeChar(ch)}
+            />
+          ))
+        )}
+
+        <div style={{ borderTop: "1px solid var(--line)", paddingTop: 12 }}>
+          <strong style={{ fontSize: 12.5, display: "block", marginBottom: 8 }}>新增角色</strong>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+            <input
+              className="input"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="角色名（如：林舟）"
+            />
+            <input
+              className="input"
+              value={voicePreset}
+              onChange={(e) => setVoicePreset(e.target.value)}
+              placeholder="音色标签（可选，供 TTS 配音）"
+            />
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              className="input grow"
+              value={appearance}
+              onChange={(e) => setAppearance(e.target.value)}
+              placeholder="固定外貌特征（年龄、发型发色、五官、固定服装与配饰）"
+            />
+            <Button variant="primary" size="sm" icon={<Plus size={13} />} loading={saving} onClick={() => void addCharacter()}>
+              添加
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function CharacterRow({
+  char,
+  pool,
+  audioPool,
+  onSave,
+  onDelete,
+}: {
+  char: StoryCharacter;
+  pool: Asset[];
+  audioPool: Asset[];
+  onSave: (body: Parameters<typeof api.storyboard.patchCharacter>[2]) => void;
+  onDelete: () => void;
+}) {
+  const [name, setName] = useState(char.name);
+  const [appearance, setAppearance] = useState(char.appearance);
+  const [voicePreset, setVoicePreset] = useState(char.voice_preset);
+
+  useEffect(() => {
+    setName(char.name);
+    setAppearance(char.appearance);
+    setVoicePreset(char.voice_preset);
+  }, [char.id, char.name, char.appearance, char.voice_preset]);
+
+  const commit = () => {
+    if (name !== char.name || appearance !== char.appearance || voicePreset !== char.voice_preset) {
+      if (!name.trim()) return;
+      onSave({ name: name.trim(), appearance, voice_preset: voicePreset });
+    }
+  };
+
+  return (
+    <div
+      className="panel"
+      style={{ padding: 10, display: "grid", gridTemplateColumns: "56px 1fr", gap: 10, alignItems: "start" }}
+    >
+      <div
+        style={{
+          width: 56,
+          height: 56,
+          borderRadius: 8,
+          overflow: "hidden",
+          background: "var(--surface-2)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {char.ref_asset ? (
+          <img
+            src={char.ref_asset.thumb_url || char.ref_asset.url}
+            alt={char.name}
+            style={{ width: "100%", height: "100%", objectFit: "cover" }}
+          />
+        ) : (
+          <Users size={18} className="faint" />
+        )}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div className="row" style={{ gap: 8 }}>
+          <input
+            className="input"
+            style={{ maxWidth: 160 }}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={commit}
+          />
+          <input
+            className="input"
+            style={{ maxWidth: 180 }}
+            value={voicePreset}
+            onChange={(e) => setVoicePreset(e.target.value)}
+            onBlur={commit}
+            placeholder="音色名 / 预设（可选）"
+          />
+          <select
+            className="select select-compact grow"
+            value={char.ref_asset_id ?? ""}
+            onChange={(e) => onSave({ ref_asset_id: e.target.value || null })}
+            title="绑定角色参考图"
+          >
+            <option value="">不绑定参考图</option>
+            {pool.map((asset) => (
+              <option key={asset.id} value={asset.id}>
+                参考图：{asset.prompt ? asset.prompt.slice(0, 18) : asset.id.slice(0, 8)}
+              </option>
+            ))}
+          </select>
+          <select
+            className="select select-compact grow"
+            value={char.voice_ref_asset_id ?? ""}
+            onChange={(e) => onSave({ voice_ref_asset_id: e.target.value || null })}
+            title="绑定 CosyVoice 零样本参考音频"
+          >
+            <option value="">不绑定参考音频</option>
+            {audioPool.map((asset) => (
+              <option key={asset.id} value={asset.id}>
+                音色音频：{asset.prompt ? asset.prompt.slice(0, 16) : asset.id.slice(0, 8)}
+              </option>
+            ))}
+          </select>
+          <IconButton label="删除角色" onClick={onDelete}>
+            <Trash2 size={13} />
+          </IconButton>
+        </div>
+        <textarea
+          className="textarea"
+          rows={2}
+          value={appearance}
+          onChange={(e) => setAppearance(e.target.value)}
+          onBlur={commit}
+          placeholder="固定外貌特征词…"
+        />
+      </div>
+    </div>
+  );
+}
+
+function BatchTtsModal({
+  open,
+  projectId,
+  activeScene,
+  onClose,
+  onDone,
+}: {
+  open: boolean;
+  projectId: string;
+  activeScene: StoryScene | null;
+  onClose: () => void;
+  onDone: (board: StoryboardData) => Promise<void>;
+}) {
+  const { settings, toast } = useStore();
+  const [scope, setScope] = useState<"all" | "scene">("all");
+  const [speed, setSpeed] = useState("1.0");
+  const [skipExisting, setSkipExisting] = useState(true);
+  const [syncDuration, setSyncDuration] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const ttsReady = Boolean((settings.tts_base_url || "").trim());
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const res = await api.storyboard.batchTts(projectId, {
+        scene_id: scope === "scene" && activeScene ? activeScene.id : null,
+        speed: Number(speed) || 1.0,
+        skip_existing: skipExisting,
+        sync_duration: syncDuration,
+      });
+      if (res.failed > 0) {
+        toast(
+          `批量配音结束：成功 ${res.generated} 条，跳过 ${res.skipped} 条，失败 ${res.failed} 条（${res.errors[0]?.error || ""}）`,
+          "error",
+        );
+      } else {
+        toast(
+          `批量配音完成：生成 ${res.generated} 条配音（跳过 ${res.skipped} 条）${syncDuration ? "，已按真实音频回写分镜时长" : ""}`,
+          res.generated > 0 ? "success" : "info",
+        );
+      }
+      await onDone(res.storyboard);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "批量配音失败", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="批量生成分镜配音（TTS）"
+      subtitle="按分镜顺序串行调用配置的 TTS 引擎（CosyVoice / OpenAI 兼容），自动匹配角色音色与参考音频"
+      onClose={onClose}
+      width={520}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" icon={<Volume2 size={14} />} loading={busy} onClick={() => void submit()}>
+            开始批量配音
+          </Button>
+        </>
+      }
+    >
+      <div className="row" style={{ marginBottom: 10 }}>
+        <Badge tone={ttsReady ? "ok" : "warn"}>
+          {ttsReady
+            ? `已配置：${settings.tts_provider === "cosyvoice" ? "CosyVoice 原生" : settings.tts_model || "OpenAI TTS"}`
+            : "尚未配置 TTS（请先到设置页填写）"}
+        </Badge>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        <Field label="配音范围">
+          <select className="select" value={scope} onChange={(e) => setScope(e.target.value as "all" | "scene")}>
+            <option value="all">全部场次有对白的镜头</option>
+            {activeScene && <option value="scene">仅当前场次（第 {activeScene.scene_no} 场）</option>}
+          </select>
+        </Field>
+        <Field label="语速（OpenAI 兼容模式生效）">
+          <select className="select" value={speed} onChange={(e) => setSpeed(e.target.value)}>
+            <option value="0.85">0.85x 舒缓</option>
+            <option value="1.0">1.0x 标准</option>
+            <option value="1.15">1.15x 紧凑</option>
+            <option value="1.25">1.25x 快节奏</option>
+          </select>
+        </Field>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10, fontSize: 12.5 }}>
+        <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+          <input type="checkbox" checked={syncDuration} onChange={(e) => setSyncDuration(e.target.checked)} />
+          以声定画：按生成音频的真实时长 + 0.3s 自动更新镜头时长
+        </label>
+        <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+          <input type="checkbox" checked={skipExisting} onChange={(e) => setSkipExisting(e.target.checked)} />
+          跳过已有配音的镜头
         </label>
       </div>
     </Modal>

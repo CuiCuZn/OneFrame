@@ -42,6 +42,7 @@ interface StoreValue {
   refreshProjects: () => Promise<ProjectList | null>;
   refreshActiveJobs: () => Promise<Job[]>;
   saveSetting: (key: string, value: string) => Promise<void>;
+  saveSettings: (values: Record<string, string>) => Promise<void>;
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
   setTheme: (mode: ThemeMode) => void;
@@ -249,6 +250,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSettings(next);
   }, []);
 
+  const saveSettings = useCallback(async (values: Record<string, string>) => {
+    const next = await api.settings.save(values);
+    setSettings(next);
+  }, []);
+
   const value = useMemo<StoreValue>(
     () => ({
       auth,
@@ -274,6 +280,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refreshProjects,
       refreshActiveJobs,
       saveSetting,
+      saveSettings,
       theme,
       resolvedTheme,
       setTheme,
@@ -302,6 +309,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       refreshProjects,
       refreshActiveJobs,
       saveSetting,
+      saveSettings,
       theme,
       resolvedTheme,
       setTheme,

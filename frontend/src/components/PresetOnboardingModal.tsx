@@ -157,7 +157,14 @@ export default function PresetOnboardingModal({
                 placeholder={activePreset.name}
               />
             </Field>
-            <Field label="服务地址" hint={`协议：${activePreset.protocol}`}>
+            <Field
+              label="服务地址"
+              hint={
+                activePreset.max_concurrency
+                  ? `协议：${activePreset.protocol} · 默认并发上限 ${activePreset.max_concurrency}（串行防爆显存）`
+                  : `协议：${activePreset.protocol}`
+              }
+            >
               <input
                 className="input"
                 value={baseUrl}
@@ -219,8 +226,9 @@ export default function PresetOnboardingModal({
                       )}
                       {item.price.mode !== "unconfigured" && (
                         <span className="faint" style={{ fontSize: 11 }}>
-                          {money(item.price.amount, item.price.currency)}
-                          {item.price.mode === "per_second" ? "/秒" : "/张"}
+                          {item.price.amount > 0
+                            ? `${money(item.price.amount, item.price.currency)}${item.price.mode === "per_second" ? "/秒" : "/张"}`
+                            : "本地免费"}
                         </span>
                       )}
                     </div>

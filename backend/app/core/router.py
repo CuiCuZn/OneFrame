@@ -35,7 +35,8 @@ CHANNEL_FIELDS = """
   c.protocol AS protocol,
   c.base_url AS base_url,
   c.headers AS headers,
-  c.enabled AS channel_enabled
+  c.enabled AS channel_enabled,
+  c.max_concurrency AS channel_max_concurrency
 """
 
 
@@ -100,7 +101,7 @@ def load_model(conn: sqlite3.Connection, model_id: str) -> dict[str, Any]:
 
 def needs_key(model: dict[str, Any]) -> bool:
     protocol = model.get("protocol")
-    if protocol == "mock":
+    if protocol in ("mock", "comfyui"):
         return False
     if protocol == "generic":
         raw_overrides = model.get("overrides")
@@ -247,7 +248,7 @@ def pick_key(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any] | None
 
 def channel_needs_key(conn: sqlite3.Connection, channel_id: str) -> bool:
     row = db.one(conn, "SELECT protocol FROM channels WHERE id = ?", (channel_id,))
-    if not row or row["protocol"] == "mock":
+    if not row or row["protocol"] in ("mock", "comfyui"):
         return False
     count = db.scalar(
         conn, "SELECT COUNT(*) FROM channel_keys WHERE channel_id = ? AND enabled = 1", (channel_id,)

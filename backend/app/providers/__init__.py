@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .base import Adapter, GenRequest, ProviderContext, RefImage
+from .comfyui import DEFAULT_COMFYUI_CONFIG, ComfyUIAdapter
 from .gemini import GeminiImageAdapter, GeminiVideoAdapter
 from .generic import DEFAULT_CONFIG, GenericAdapter
 from .mock import MockAdapter
@@ -19,6 +20,7 @@ ADAPTERS: dict[str, Adapter] = {
         OpenAIVideoAdapter(),
         GeminiImageAdapter(),
         GeminiVideoAdapter(),
+        ComfyUIAdapter(),
         GenericAdapter(),
         MockAdapter(),
     )
@@ -44,6 +46,11 @@ PROTOCOL_DOCS: dict[str, dict[str, Any]] = {
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "key_hint": "AIza...",
         "docs": "https://ai.google.dev/gemini-api/docs/video",
+    },
+    "comfyui": {
+        "base_url": "http://127.0.0.1:8188",
+        "key_hint": "本机 ComfyUI 默认无需密钥，留空即可",
+        "template": DEFAULT_COMFYUI_CONFIG,
     },
     "generic": {
         "base_url": "https://your-gateway.example.com",

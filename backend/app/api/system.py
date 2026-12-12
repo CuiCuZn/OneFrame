@@ -8,10 +8,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends
 
-from .. import config, db
-from ..core import library, storage
+from .. import config, crypto, db
+from ..core import library, llm, storage, tts
+from ..errors import Conflict
 from .deps import get_conn
-from .schemas import SettingsIn
+from .schemas import LlmTestIn, SettingsIn, TtsTestIn
+
+SECRET_SETTINGS = {"llm_api_key", "tts_api_key"}
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -139,16 +142,70 @@ def system():
     }
 
 
+def _public_settings(conn: sqlite3.Connection) -> dict[str, str]:
+    data = db.settings_all(conn)
+    for key in SECRET_SETTINGS:
+        raw = (data.get(key) or "").strip()
+        if raw:
+            try:
+                plain = crypto.decrypt(raw)
+            except Exception:
+                plain = raw
+            data[key] = crypto.mask(plain)
+            data[f"{key}_configured"] = "1"
+        else:
+            data[key] = ""
+            data[f"{key}_configured"] = "0"
+    return data
+
+
 @router.get("/settings")
 def get_settings(conn: sqlite3.Connection = Depends(get_conn)):
-    return db.settings_all(conn)
+    return _public_settings(conn)
 
 
 @router.put("/settings")
 def put_settings(data: SettingsIn, conn: sqlite3.Connection = Depends(get_conn)):
     allowed = set(config.DEFAULT_SETTINGS)
     for key, value in data.values.items():
-        if key in allowed:
-            db.set_setting(conn, key, value)
-    return db.settings_all(conn)
+        if key not in allowed:
+            continue
+        text = str(value).strip()
+        if key in SECRET_SETTINGS:
+            if not text:
+                db.set_setting(conn, key, "")
+            elif "•" not in text:
+                db.set_setting(conn, key, crypto.encrypt(text))
+            continue
+        if key in ("llm_base_url", "tts_base_url"):
+            text = text.rstrip("/")
+            if text and not text.startswith(("http://", "https://")):
+                raise Conflict("服务地址必须以 http:// 或 https:// 开头")
+        if key == "tts_provider" and text not in tts.TTS_PROVIDERS:
+            raise Conflict("不支持的 TTS 协议")
+        db.set_setting(conn, key, text)
+    return _public_settings(conn)
+
+
+@router.post("/settings/llm/test")
+async def test_llm_settings(data: LlmTestIn, conn: sqlite3.Connection = Depends(get_conn)):
+    return await llm.test_connection(
+        conn,
+        base_url=data.base_url,
+        api_key=data.api_key,
+        model=data.model,
+    )
+
+
+@router.post("/settings/tts/test")
+async def test_tts_settings(data: TtsTestIn, conn: sqlite3.Connection = Depends(get_conn)):
+    return await tts.test_connection(
+        conn,
+        provider=data.provider,
+        base_url=data.base_url,
+        api_key=data.api_key,
+        model=data.model,
+        voice=data.voice,
+        text=data.text,
+    )
 

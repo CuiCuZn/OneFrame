@@ -80,6 +80,14 @@ DEFAULT_SETTINGS = {
     "sfw": "0",
     "library_nsfw": "0",
     "library_roots": "",
+    "llm_base_url": "",
+    "llm_api_key": "",
+    "llm_model": "",
+    "tts_provider": "openai_speech",
+    "tts_base_url": "",
+    "tts_api_key": "",
+    "tts_model": "",
+    "tts_voice": "",
 }
 
 

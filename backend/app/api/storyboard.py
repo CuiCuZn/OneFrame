@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from collections import defaultdict
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from fastapi import APIRouter, Depends
 from fastapi.responses import Response
 
 from .. import db
-from ..core import lineage, prompt as prompt_engine, router as routing, storyboard as sb
+from ..core import lineage, prompt as prompt_engine, router as routing, storage, storyboard as sb, tts
 from ..errors import Conflict, NotFound
 from ..providers import RefImage
 from .deps import get_conn
 from .schemas import (
+    CharacterIn,
+    CharacterPatch,
     SceneIn,
     ScenePatch,
     ShotAssetBindIn,
@@ -23,6 +27,10 @@ from .schemas import (
     ShotIn,
     ShotPatch,
     ShotReorderIn,
+    ShotTtsIn,
+    StoryAiBreakdownIn,
+    StoryboardBatchGenerateIn,
+    StoryboardBatchTtsIn,
     StoryImportIn,
 )
 
@@ -58,6 +66,35 @@ def _shot_or_404(conn: sqlite3.Connection, project_id: str, shot_id: str) -> dic
     return row
 
 
+def _character_or_404(conn: sqlite3.Connection, project_id: str, char_id: str) -> dict[str, Any]:
+    row = db.one(
+        conn,
+        "SELECT * FROM story_characters WHERE id = ? AND project_id = ?",
+        (char_id, project_id),
+    )
+    if not row:
+        raise NotFound("角色不存在")
+    return row
+
+
+def _serialize_character(row: dict[str, Any], asset_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    ref_id = row.get("ref_asset_id")
+    voice_ref_id = row.get("voice_ref_asset_id")
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "name": row["name"],
+        "appearance": row.get("appearance") or "",
+        "voice_preset": row.get("voice_preset") or "",
+        "voice_ref_asset_id": voice_ref_id if voice_ref_id in asset_map else None,
+        "voice_ref_asset": asset_map.get(voice_ref_id) if voice_ref_id else None,
+        "ref_asset_id": ref_id if ref_id in asset_map else None,
+        "ref_asset": asset_map.get(ref_id) if ref_id else None,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
 def _serialize_storyboard(conn: sqlite3.Connection, project: dict[str, Any]) -> dict[str, Any]:
     project_id = project["id"]
     scenes = db.rows(
@@ -70,15 +107,27 @@ def _serialize_storyboard(conn: sqlite3.Connection, project: dict[str, Any]) -> 
         "SELECT * FROM storyboard_shots WHERE project_id = ? ORDER BY sort_order, shot_no, created_at",
         (project_id,),
     )
+    characters = db.rows(
+        conn,
+        "SELECT * FROM story_characters WHERE project_id = ? ORDER BY created_at",
+        (project_id,),
+    )
     shot_ids = [s["id"] for s in shots]
     links_by_shot: dict[str, list[dict[str, Any]]] = defaultdict(list)
     asset_ids: set[str] = set()
     for s in shots:
         if s.get("hero_asset_id"):
             asset_ids.add(s["hero_asset_id"])
+        if s.get("audio_asset_id"):
+            asset_ids.add(s["audio_asset_id"])
         for rid in db.loads(s.get("ref_asset_ids"), []):
             if isinstance(rid, str) and rid:
                 asset_ids.add(rid)
+    for ch in characters:
+        if ch.get("ref_asset_id"):
+            asset_ids.add(ch["ref_asset_id"])
+        if ch.get("voice_ref_asset_id"):
+            asset_ids.add(ch["voice_ref_asset_id"])
     if shot_ids:
         marks = ",".join("?" for _ in shot_ids)
         for link in db.rows(
@@ -102,6 +151,8 @@ def _serialize_storyboard(conn: sqlite3.Connection, project: dict[str, Any]) -> 
         ref_ids = [r for r in db.loads(s.get("ref_asset_ids"), []) if isinstance(r, str)]
         hero_id = s.get("hero_asset_id")
         hero = asset_map.get(hero_id) if hero_id else None
+        audio_id = s.get("audio_asset_id")
+        audio = asset_map.get(audio_id) if audio_id else None
         candidates = []
         for link in links_by_shot.get(sid, []):
             brief = asset_map.get(link["asset_id"])
@@ -122,7 +173,11 @@ def _serialize_storyboard(conn: sqlite3.Connection, project: dict[str, Any]) -> 
                 "camera_move": s.get("camera_move") or "固定",
                 "duration_ms": dur,
                 "prompt": s.get("prompt") or "",
+                "video_prompt": s.get("video_prompt") or "",
+                "speaker": s.get("speaker") or "",
                 "dialogue": s.get("dialogue") or "",
+                "audio_asset_id": audio["id"] if audio else None,
+                "audio_asset": audio,
                 "notes": s.get("notes") or "",
                 "ref_asset_ids": ref_ids,
                 "ref_assets": ref_assets,
@@ -158,9 +213,13 @@ def _serialize_storyboard(conn: sqlite3.Connection, project: dict[str, Any]) -> 
             }
         )
 
+    out_chars = [_serialize_character(ch, asset_map) for ch in characters]
+
     return {
         "project_id": project_id,
         "project_name": project["name"],
+        "characters": out_chars,
+        "character_count": len(out_chars),
         "scenes": out_scenes,
         "scene_count": len(out_scenes),
         "shot_count": len(shots),
@@ -279,6 +338,252 @@ def import_storyboard(
         "imported_shots": created_shots,
         "storyboard": board,
     }
+
+
+@router.post("/{project_id}/storyboard/ai-breakdown")
+async def ai_breakdown_storyboard(
+    project_id: str,
+    data: StoryAiBreakdownIn,
+):
+    with db.connect() as conn:
+        _project_or_404(conn, project_id)
+        try:
+            breakdown = await sb.ai_breakdown_story(
+                conn,
+                text=data.text,
+                style=data.style,
+                target_shot_duration_s=data.target_shot_duration_s,
+                max_scenes=data.max_scenes,
+            )
+        except Conflict:
+            raise
+        except httpx.TimeoutException as exc:
+            raise Conflict("AI 编剧请求超时，请稍后重试或缩短输入文本") from exc
+        except httpx.HTTPStatusError as exc:
+            snippet = (exc.response.text or "")[:180].strip()
+            raise Conflict(f"LLM 接口返回 HTTP {exc.response.status_code}：{snippet or '上游错误'}") from exc
+        except httpx.HTTPError as exc:
+            raise Conflict(f"无法连接 LLM 服务：{type(exc).__name__}") from exc
+        except ValueError as exc:
+            raise Conflict(str(exc)) from exc
+
+    with db.connect() as conn:
+        project = _project_or_404(conn, project_id)
+        stamp = db.now()
+
+        if data.replace_existing:
+            conn.execute("DELETE FROM story_scenes WHERE project_id = ?", (project_id,))
+
+        existing_chars = {
+            row["name"].strip(): row
+            for row in db.rows(
+                conn, "SELECT * FROM story_characters WHERE project_id = ?", (project_id,)
+            )
+        }
+        created_chars = 0
+        for ch in breakdown.get("characters", []):
+            name = ch["name"].strip()
+            appearance = ch.get("appearance", "").strip()
+            if name in existing_chars:
+                if appearance:
+                    conn.execute(
+                        "UPDATE story_characters SET appearance = ?, updated_at = ? WHERE id = ?",
+                        (appearance, stamp, existing_chars[name]["id"]),
+                    )
+            else:
+                char_id = db.new_id()
+                conn.execute(
+                    """
+                    INSERT INTO story_characters
+                      (id, project_id, name, appearance, voice_preset, voice_ref_asset_id, ref_asset_id, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, '', NULL, NULL, ?, ?)
+                    """,
+                    (char_id, project_id, name, appearance, stamp, stamp),
+                )
+                created_chars += 1
+
+        base_order = int(
+            db.scalar(
+                conn,
+                "SELECT COALESCE(MAX(sort_order), 0) FROM story_scenes WHERE project_id = ?",
+                (project_id,),
+            )
+            or 0
+        )
+        base_no = int(
+            db.scalar(
+                conn,
+                "SELECT COALESCE(MAX(scene_no), 0) FROM story_scenes WHERE project_id = ?",
+                (project_id,),
+            )
+            or 0
+        )
+        created_scenes = 0
+        created_shots = 0
+        for offset, item in enumerate(breakdown["scenes"], start=1):
+            scene_id = db.new_id()
+            conn.execute(
+                """
+                INSERT INTO story_scenes
+                  (id, project_id, chapter, scene_no, heading, location, time_of_day,
+                   summary, body, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scene_id,
+                    project_id,
+                    item.get("chapter", ""),
+                    base_no + offset,
+                    item["heading"],
+                    item.get("location", ""),
+                    item.get("time_of_day", ""),
+                    item.get("summary", ""),
+                    item.get("body", ""),
+                    base_order + offset,
+                    stamp,
+                    stamp,
+                ),
+            )
+            created_scenes += 1
+            for s_idx, shot in enumerate(item.get("shots", []), start=1):
+                shot_id = db.new_id()
+                conn.execute(
+                    """
+                    INSERT INTO storyboard_shots
+                      (id, project_id, scene_id, shot_no, title, shot_size, camera_angle,
+                       camera_move, duration_ms, prompt, video_prompt, speaker, dialogue,
+                       audio_asset_id, notes, ref_asset_ids, hero_asset_id, sort_order,
+                       created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '[]', NULL, ?, ?, ?)
+                    """,
+                    (
+                        shot_id,
+                        project_id,
+                        scene_id,
+                        s_idx,
+                        shot["title"],
+                        shot["shot_size"],
+                        shot["camera_angle"],
+                        shot["camera_move"],
+                        shot["duration_ms"],
+                        shot["prompt"],
+                        shot["video_prompt"],
+                        shot["speaker"],
+                        shot["dialogue"],
+                        s_idx,
+                        stamp,
+                        stamp,
+                    ),
+                )
+                created_shots += 1
+
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+        board = _serialize_storyboard(conn, project)
+
+    return {
+        "imported_characters": created_chars,
+        "imported_scenes": created_scenes,
+        "imported_shots": created_shots,
+        "model": breakdown.get("model", ""),
+        "storyboard": board,
+    }
+
+
+@router.get("/{project_id}/characters")
+def list_characters(project_id: str, conn: sqlite3.Connection = Depends(get_conn)):
+    project = _project_or_404(conn, project_id)
+    board = _serialize_storyboard(conn, project)
+    return {"items": board["characters"], "total": board["character_count"]}
+
+
+@router.post("/{project_id}/characters")
+def create_character(
+    project_id: str,
+    data: CharacterIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _project_or_404(conn, project_id)
+    ref_id = (data.ref_asset_id or "").strip() or None
+    voice_ref_id = (data.voice_ref_asset_id or "").strip() or None
+    if ref_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (ref_id,)):
+        raise Conflict("角色参考图资产不存在")
+    if voice_ref_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (voice_ref_id,)):
+        raise Conflict("角色参考音频资产不存在")
+    char_id = db.new_id()
+    stamp = db.now()
+    conn.execute(
+        """
+        INSERT INTO story_characters
+          (id, project_id, name, appearance, voice_preset, voice_ref_asset_id, ref_asset_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            char_id,
+            project_id,
+            data.name.strip(),
+            data.appearance.strip(),
+            data.voice_preset.strip(),
+            voice_ref_id,
+            ref_id,
+            stamp,
+            stamp,
+        ),
+    )
+    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+    board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
+    return next(item for item in board["characters"] if item["id"] == char_id)
+
+
+@router.patch("/{project_id}/characters/{char_id}")
+def patch_character(
+    project_id: str,
+    char_id: str,
+    data: CharacterPatch,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _character_or_404(conn, project_id, char_id)
+    fields = data.model_fields_set
+    updates: list[str] = []
+    args: list[Any] = []
+    for field in ("name", "appearance", "voice_preset"):
+        if field in fields and getattr(data, field) is not None:
+            updates.append(f"{field} = ?")
+            args.append(getattr(data, field).strip())
+    if "ref_asset_id" in fields:
+        ref_id = (data.ref_asset_id or "").strip() or None
+        if ref_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (ref_id,)):
+            raise Conflict("角色参考图资产不存在")
+        updates.append("ref_asset_id = ?")
+        args.append(ref_id)
+    if "voice_ref_asset_id" in fields:
+        voice_ref_id = (data.voice_ref_asset_id or "").strip() or None
+        if voice_ref_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (voice_ref_id,)):
+            raise Conflict("角色参考音频资产不存在")
+        updates.append("voice_ref_asset_id = ?")
+        args.append(voice_ref_id)
+    if updates:
+        stamp = db.now()
+        updates.append("updated_at = ?")
+        args.extend([stamp, char_id, project_id])
+        conn.execute(
+            f"UPDATE story_characters SET {', '.join(updates)} WHERE id = ? AND project_id = ?",
+            args,
+        )
+        conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+    board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
+    return next(item for item in board["characters"] if item["id"] == char_id)
+
+
+@router.delete("/{project_id}/characters/{char_id}")
+def delete_character(
+    project_id: str,
+    char_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _character_or_404(conn, project_id, char_id)
+    conn.execute("DELETE FROM story_characters WHERE id = ? AND project_id = ?", (char_id, project_id))
+    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (db.now(), project_id))
+    return {"ok": True}
 
 
 @router.get("/{project_id}/storyboard/export.fountain")
@@ -421,6 +726,9 @@ def create_shot(
     hero_id = (data.hero_asset_id or "").strip() or None
     if hero_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (hero_id,)):
         raise Conflict("主画面资产不存在")
+    audio_id = (data.audio_asset_id or "").strip() or None
+    if audio_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (audio_id,)):
+        raise Conflict("配音资产不存在")
 
     shot_id = db.new_id()
     stamp = db.now()
@@ -428,9 +736,9 @@ def create_shot(
         """
         INSERT INTO storyboard_shots
           (id, project_id, scene_id, shot_no, title, shot_size, camera_angle, camera_move,
-           duration_ms, prompt, dialogue, notes, ref_asset_ids, hero_asset_id, sort_order,
-           created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           duration_ms, prompt, video_prompt, speaker, dialogue, audio_asset_id, notes,
+           ref_asset_ids, hero_asset_id, sort_order, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             shot_id,
@@ -443,7 +751,10 @@ def create_shot(
             data.camera_move.strip() or "固定",
             data.duration_ms,
             data.prompt.strip(),
+            data.video_prompt.strip(),
+            data.speaker.strip(),
             data.dialogue.strip(),
+            audio_id,
             data.notes.strip(),
             db.dumps(data.ref_asset_ids),
             hero_id,
@@ -474,10 +785,26 @@ def patch_shot(
     fields = data.model_fields_set
     updates: list[str] = []
     args: list[Any] = []
-    for field in ("title", "shot_size", "camera_angle", "camera_move", "prompt", "dialogue", "notes"):
+    for field in (
+        "title",
+        "shot_size",
+        "camera_angle",
+        "camera_move",
+        "prompt",
+        "video_prompt",
+        "speaker",
+        "dialogue",
+        "notes",
+    ):
         if field in fields and getattr(data, field) is not None:
             updates.append(f"{field} = ?")
             args.append(getattr(data, field).strip())
+    if "audio_asset_id" in fields:
+        audio_id = (data.audio_asset_id or "").strip() or None
+        if audio_id and not db.one(conn, "SELECT id FROM assets WHERE id = ?", (audio_id,)):
+            raise Conflict("配音资产不存在")
+        updates.append("audio_asset_id = ?")
+        args.append(audio_id)
     if "duration_ms" in fields and data.duration_ms is not None:
         updates.append("duration_ms = ?")
         args.append(int(data.duration_ms))
@@ -603,38 +930,93 @@ def unbind_shot_asset(
     return next(item for item in scene["shots"] if item["id"] == shot_id)
 
 
-@router.post("/{project_id}/shots/{shot_id}/generate")
-def generate_for_shot(
+def _find_shot_first_frame_id(conn: sqlite3.Connection, shot: dict[str, Any]) -> str | None:
+    """Resolve the best image asset to use as a shot's video first frame."""
+
+    hero_id = shot.get("hero_asset_id")
+    if hero_id:
+        hero = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (hero_id,))
+        if hero and hero.get("kind") == "image":
+            return hero["id"]
+    cand = db.one(
+        conn,
+        """
+        SELECT a.id
+        FROM shot_assets sa
+        JOIN assets a ON a.id = sa.asset_id
+        WHERE sa.shot_id = ? AND a.kind = 'image'
+        ORDER BY CASE WHEN sa.role = 'keyframe' THEN 0 ELSE 1 END, sa.created_at DESC
+        LIMIT 1
+        """,
+        (shot["id"],),
+    )
+    return cand["id"] if cand else None
+
+
+def _pick_video_duration(model: dict[str, Any], shot: dict[str, Any], requested: int | None) -> str:
+    target_sec = float(
+        requested
+        if requested is not None
+        else max(2, min(12, round(int(shot.get("duration_ms") or 4000) / 1000)))
+    )
+    allowed = (model.get("params") or {}).get("duration") or []
+    if allowed:
+        numeric_choices: list[tuple[float, str]] = []
+        for item in allowed:
+            try:
+                numeric_choices.append((float(str(item)), str(item)))
+            except ValueError:
+                pass
+        if numeric_choices:
+            best = min(numeric_choices, key=lambda pair: abs(pair[0] - target_sec))
+            return best[1]
+        return str(allowed[0])
+    return str(int(round(target_sec)))
+
+
+def _enqueue_shot_job(
+    conn: sqlite3.Connection,
+    *,
     project_id: str,
-    shot_id: str,
-    data: ShotGenerateIn,
-    conn: sqlite3.Connection = Depends(get_conn),
-):
-    _project_or_404(conn, project_id)
-    shot = _shot_or_404(conn, project_id, shot_id)
-    scene = _scene_or_404(conn, project_id, shot["scene_id"])
-
-    row = db.one(conn, "SELECT * FROM models WHERE id = ?", (data.model_id,))
-    if not row:
-        raise Conflict("请选择一个可用模型")
-    model = routing.load_model(conn, data.model_id)
-    modality = row["modality"]
-
-    prompt_text = data.prompt.strip() or sb.compose_shot_prompt(scene, shot)
+    scene: dict[str, Any],
+    shot: dict[str, Any],
+    model: dict[str, Any],
+    prompt_override: str = "",
+    negative: str = "",
+    aspect_ratio: str = "16:9",
+    resolution: str = "",
+    duration: int | None = None,
+    use_hero_as_first_frame: bool = True,
+    style: str = "none",
+    source: str = "director",
+) -> dict[str, Any]:
+    modality = model["modality"]
+    if prompt_override.strip():
+        prompt_text = prompt_override.strip()
+    elif modality == "video":
+        prompt_text = sb.compose_shot_video_prompt(scene, shot)
+    else:
+        prompt_text = sb.compose_shot_prompt(scene, shot)
     if not prompt_text:
         raise Conflict("请先填写镜头画面描述或提示词")
-    style = prompt_engine.STYLE_BY_ID.get(data.style)
-    if style and style.get("zh") and style["zh"] not in prompt_text:
-        prompt_text = f"{prompt_text}\n风格：{style['zh']}"
+
+    style_info = prompt_engine.STYLE_BY_ID.get(style)
+    if style_info and style_info.get("zh") and style_info["zh"] not in prompt_text:
+        prompt_text = f"{prompt_text}\n风格：{style_info['zh']}"
 
     max_refs = int(model.get("caps", {}).get("max_refs", 0) or 0)
     refs_payload: list[dict[str, Any]] = []
     if max_refs > 0:
-        if modality == "video" and data.use_hero_as_first_frame and shot.get("hero_asset_id"):
-            hero = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (shot["hero_asset_id"],))
-            if hero and hero["kind"] == "image":
+        if modality == "video" and use_hero_as_first_frame:
+            first_frame_id = _find_shot_first_frame_id(conn, shot)
+            if first_frame_id:
                 refs_payload.append(
-                    {"asset_id": hero["id"], "role": "reference", "name": "镜头首帧", "variant": "base"}
+                    {
+                        "asset_id": first_frame_id,
+                        "role": "first_frame",
+                        "name": "镜头首帧",
+                        "variant": "base",
+                    }
                 )
         for rid in db.loads(shot.get("ref_asset_ids"), []):
             if len(refs_payload) >= max_refs:
@@ -646,12 +1028,44 @@ def generate_for_shot(
                 refs_payload.append(
                     {"asset_id": ref_asset["id"], "role": "reference", "name": "分镜参考", "variant": "base"}
                 )
+        # If generating a keyframe image and speaker has a character ref asset, include it automatically.
+        if modality == "image" and len(refs_payload) < max_refs and shot.get("speaker"):
+            char_row = db.one(
+                conn,
+                "SELECT name, ref_asset_id FROM story_characters WHERE project_id = ? AND name = ? AND ref_asset_id IS NOT NULL LIMIT 1",
+                (project_id, shot["speaker"].strip()),
+            )
+            if char_row and char_row.get("ref_asset_id"):
+                cid = char_row["ref_asset_id"]
+                if not any(item.get("asset_id") == cid for item in refs_payload):
+                    c_asset = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (cid,))
+                    if c_asset and c_asset["kind"] == "image":
+                        refs_payload.append(
+                            {
+                                "asset_id": cid,
+                                "role": "character",
+                                "name": char_row["name"],
+                                "variant": "base",
+                            }
+                        )
 
-    params: dict[str, Any] = {"aspect_ratio": data.aspect_ratio or "16:9"}
+    allowed_params = model.get("params") or {}
+    params: dict[str, Any] = {}
     if modality == "image":
-        params["resolution"] = data.resolution or "1K"
+        params["aspect_ratio"] = aspect_ratio or "16:9"
+        params["resolution"] = resolution if resolution in ("1K", "2K", "4K") else "1K"
     else:
-        params["duration"] = str(data.duration or max(4, min(12, round(int(shot.get("duration_ms") or 4000) / 1000))))
+        allowed_aspects = allowed_params.get("aspect_ratio") or []
+        if allowed_aspects:
+            params["aspect_ratio"] = aspect_ratio if aspect_ratio in allowed_aspects else str(allowed_aspects[0])
+        elif aspect_ratio:
+            params["aspect_ratio"] = aspect_ratio
+        params["duration"] = _pick_video_duration(model, shot, duration)
+        allowed_res = allowed_params.get("resolution") or []
+        if allowed_res:
+            params["resolution"] = resolution if resolution in allowed_res else str(allowed_res[0])
+        elif resolution and resolution not in ("1K", "2K", "4K"):
+            params["resolution"] = resolution
 
     check_refs = [
         RefImage(name=ref.get("name") or "reference", role=ref.get("role") or "reference")
@@ -660,7 +1074,7 @@ def generate_for_shot(
     req = routing.build_request(
         upstream_model=model["upstream_model"],
         prompt=prompt_text,
-        negative=data.negative.strip(),
+        negative=negative.strip(),
         refs=check_refs,
         count=1,
         params=params,
@@ -672,33 +1086,33 @@ def generate_for_shot(
     job_id = db.new_id()
     snapshot: dict[str, Any] = {
         "prompt": prompt_text,
-        "negative": data.negative.strip(),
+        "negative": negative.strip(),
         "count": 1,
         "params": params,
         "refs": refs_payload,
-        "model_id": data.model_id,
-        "model_name": row["name"],
+        "model_id": model["id"],
+        "model_name": model["name"],
         "channel_id": model["channel_id"],
         "channel_name": model.get("channel_name", ""),
         "upstream_model": model["upstream_model"],
         "modality": modality,
-        "style": data.style,
-        "source": "director",
+        "style": style,
+        "source": source,
         "tool": "",
         "options": {},
         "mask_path": None,
         "matrix_id": None,
         "project_id": project_id,
         "folder_id": None,
-        "shot_id": shot_id,
+        "shot_id": shot["id"],
     }
     conn.execute(
         "INSERT INTO jobs(id, model_id, model_name, channel_name, modality, project_id, folder_id, request, status, stage, channel_id, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 'queued', '排队中', ?, ?)",
         (
             job_id,
-            data.model_id,
-            row["name"],
+            model["id"],
+            model["name"],
             model.get("channel_name") or "",
             modality,
             project_id,
@@ -709,8 +1123,510 @@ def generate_for_shot(
     )
     return {
         "job_id": job_id,
-        "shot_id": shot_id,
+        "shot_id": shot["id"],
         "estimate": estimate,
         "modality": modality,
         "target": target.public(),
+    }
+
+
+@router.post("/{project_id}/shots/{shot_id}/generate")
+def generate_for_shot(
+    project_id: str,
+    shot_id: str,
+    data: ShotGenerateIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _project_or_404(conn, project_id)
+    shot = _shot_or_404(conn, project_id, shot_id)
+    scene = _scene_or_404(conn, project_id, shot["scene_id"])
+
+    if not db.one(conn, "SELECT id FROM models WHERE id = ?", (data.model_id,)):
+        raise Conflict("请选择一个可用模型")
+    model = routing.load_model(conn, data.model_id)
+    return _enqueue_shot_job(
+        conn,
+        project_id=project_id,
+        scene=scene,
+        shot=shot,
+        model=model,
+        prompt_override=data.prompt,
+        negative=data.negative,
+        aspect_ratio=data.aspect_ratio,
+        resolution=data.resolution,
+        duration=data.duration,
+        use_hero_as_first_frame=data.use_hero_as_first_frame,
+        style=data.style,
+        source="director",
+    )
+
+
+@router.post("/{project_id}/storyboard/batch-generate")
+def batch_generate_storyboard(
+    project_id: str,
+    data: StoryboardBatchGenerateIn,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    _project_or_404(conn, project_id)
+    if not db.one(conn, "SELECT id FROM models WHERE id = ?", (data.model_id,)):
+        raise Conflict("请选择一个可用模型")
+    model = routing.load_model(conn, data.model_id)
+    expected_modality = "image" if data.mode == "keyframes" else "video"
+    if model["modality"] != expected_modality:
+        label = "图像模型" if expected_modality == "image" else "视频模型"
+        raise Conflict(f"当前批量模式需要选择{label}")
+
+    if data.scene_id:
+        scenes = [_scene_or_404(conn, project_id, data.scene_id)]
+    else:
+        scenes = db.rows(
+            conn,
+            "SELECT * FROM story_scenes WHERE project_id = ? ORDER BY sort_order, scene_no, created_at",
+            (project_id,),
+        )
+    if not scenes:
+        raise Conflict("当前项目还没有场次或分镜")
+
+    queued_items: list[dict[str, Any]] = []
+    skipped_items: list[dict[str, Any]] = []
+
+    for scene in scenes:
+        shots = db.rows(
+            conn,
+            "SELECT * FROM storyboard_shots WHERE scene_id = ? AND project_id = ? ORDER BY sort_order, shot_no, created_at",
+            (scene["id"], project_id),
+        )
+        for shot in shots:
+            hero_kind: str | None = None
+            if shot.get("hero_asset_id"):
+                hero_row = db.one(conn, "SELECT kind FROM assets WHERE id = ?", (shot["hero_asset_id"],))
+                if hero_row:
+                    hero_kind = hero_row["kind"]
+
+            if data.mode == "keyframes":
+                if data.skip_existing and hero_kind is not None:
+                    skipped_items.append(
+                        {"shot_id": shot["id"], "shot_no": shot["shot_no"], "reason": "已有主画面"}
+                    )
+                    continue
+            else:
+                if data.skip_existing and hero_kind == "video":
+                    skipped_items.append(
+                        {"shot_id": shot["id"], "shot_no": shot["shot_no"], "reason": "已有视频成片"}
+                    )
+                    continue
+                first_frame_id = _find_shot_first_frame_id(conn, shot)
+                if not first_frame_id:
+                    skipped_items.append(
+                        {"shot_id": shot["id"], "shot_no": shot["shot_no"], "reason": "缺少首帧图"}
+                    )
+                    continue
+
+            result = _enqueue_shot_job(
+                conn,
+                project_id=project_id,
+                scene=scene,
+                shot=shot,
+                model=model,
+                negative=data.negative,
+                aspect_ratio=data.aspect_ratio,
+                resolution=data.resolution,
+                duration=data.duration,
+                use_hero_as_first_frame=(data.mode == "videos"),
+                style=data.style,
+                source="director_batch",
+            )
+            queued_items.append(
+                {
+                    "shot_id": shot["id"],
+                    "shot_no": int(shot.get("shot_no") or 1),
+                    "scene_id": scene["id"],
+                    "job_id": result["job_id"],
+                }
+            )
+
+    return {
+        "mode": data.mode,
+        "queued": len(queued_items),
+        "skipped": len(skipped_items),
+        "job_ids": [item["job_id"] for item in queued_items],
+        "items": queued_items,
+        "skipped_items": skipped_items,
+    }
+
+
+@router.post("/{project_id}/shots/{shot_id}/relay-prev-tail")
+async def relay_prev_shot_tail_frame(
+    project_id: str,
+    shot_id: str,
+):
+    """Extract the tail frame of the immediately preceding shot's video and set it as this shot's hero keyframe."""
+
+    with db.connect() as conn:
+        _project_or_404(conn, project_id)
+        shot = _shot_or_404(conn, project_id, shot_id)
+        ordered = db.rows(
+            conn,
+            """
+            SELECT sh.*
+            FROM storyboard_shots sh
+            JOIN story_scenes sc ON sc.id = sh.scene_id
+            WHERE sh.project_id = ?
+            ORDER BY sc.sort_order, sc.scene_no, sc.created_at, sh.sort_order, sh.shot_no, sh.created_at
+            """,
+            (project_id,),
+        )
+        idx = next((i for i, item in enumerate(ordered) if item["id"] == shot_id), -1)
+        if idx <= 0:
+            raise Conflict("当前已是第一个镜头，没有上一镜可接力")
+        prev_shot = ordered[idx - 1]
+
+        video_asset: dict[str, Any] | None = None
+        if prev_shot.get("hero_asset_id"):
+            hero = db.one(conn, "SELECT * FROM assets WHERE id = ?", (prev_shot["hero_asset_id"],))
+            if hero and hero.get("kind") == "video":
+                video_asset = hero
+        if not video_asset:
+            video_asset = db.one(
+                conn,
+                """
+                SELECT a.*
+                FROM shot_assets sa
+                JOIN assets a ON a.id = sa.asset_id
+                WHERE sa.shot_id = ? AND a.kind = 'video'
+                ORDER BY sa.created_at DESC
+                LIMIT 1
+                """,
+                (prev_shot["id"],),
+            )
+        if not video_asset:
+            raise Conflict("上一镜还没有生成视频，无法抽取尾帧")
+        video_path = storage.resolve_media(video_asset.get("path") or "")
+        if not video_path or not video_path.exists():
+            raise Conflict("上一镜的视频文件已丢失")
+        prev_duration_ms = video_asset.get("duration_ms")
+        prev_video_id = video_asset["id"]
+        prev_root_id = video_asset.get("root_id") or prev_video_id
+        prev_shot_id = prev_shot["id"]
+        prev_shot_no = int(prev_shot.get("shot_no") or 1)
+        shot_scene_id = shot["scene_id"]
+        shot_title = shot.get("title") or f"镜头 {shot.get('shot_no', 1)}"
+
+    try:
+        frame_bytes = await asyncio.to_thread(storage.extract_last_frame, video_path, prev_duration_ms)
+        record = await asyncio.to_thread(storage.save_output, frame_bytes, "image", None)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+
+    asset_id = db.new_id()
+    stamp = db.now()
+    try:
+        with db.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            max_ver = int(
+                db.scalar(
+                    conn,
+                    "SELECT COALESCE(MAX(version), 0) FROM assets WHERE root_id = ?",
+                    (prev_root_id,),
+                )
+                or 0
+            )
+            conn.execute(
+                """
+                INSERT INTO assets
+                  (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
+                   job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
+                   parent_id, root_id, tool, version, project_id, folder_id, created_at)
+                VALUES (?, 'image', ?, ?, NULL, ?, ?, NULL, ?, NULL, ?, '', NULL, '', '', '{}', 'frame', ?, ?, ?, 'tail_relay', ?, ?, NULL, ?)
+                """,
+                (
+                    asset_id,
+                    record["path"],
+                    record.get("thumb_path"),
+                    record.get("width"),
+                    record.get("height"),
+                    record.get("bytes"),
+                    f"尾帧接力（来自镜头 #{prev_shot_no}）· {shot_title}",
+                    db.dumps(
+                        {
+                            "source_asset_id": prev_video_id,
+                            "source_shot_id": prev_shot_id,
+                            "tool": "tail_relay",
+                        }
+                    ),
+                    prev_video_id,
+                    prev_root_id,
+                    max_ver + 1,
+                    project_id,
+                    stamp,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
+                VALUES (?, ?, 'keyframe', ?)
+                ON CONFLICT(shot_id, asset_id) DO UPDATE SET role = 'keyframe'
+                """,
+                (shot_id, asset_id, stamp),
+            )
+            conn.execute(
+                "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
+                (asset_id, stamp, shot_id),
+            )
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+            asset_row = db.one(conn, "SELECT * FROM assets WHERE id = ?", (asset_id,))
+            board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
+            scene = next(s for s in board["scenes"] if s["id"] == shot_scene_id)
+            updated_shot = next(item for item in scene["shots"] if item["id"] == shot_id)
+    except Exception:
+        storage.delete_files(record.get("path"), record.get("thumb_path"))
+        raise
+
+    return {
+        "asset": lineage.asset_brief(asset_row) if asset_row else None,
+        "shot": updated_shot,
+        "prev_shot_id": prev_shot_id,
+    }
+
+
+async def _synthesize_for_shot(
+    project_id: str,
+    shot_id: str,
+    *,
+    text_override: str = "",
+    voice_override: str = "",
+    prompt_text: str = "",
+    speed: float = 1.0,
+    response_format: str = "wav",
+    sync_duration: bool = True,
+) -> dict[str, Any]:
+    with db.connect() as conn:
+        _project_or_404(conn, project_id)
+        shot = _shot_or_404(conn, project_id, shot_id)
+        dialogue_text = (text_override or shot.get("dialogue") or "").strip()
+        if not dialogue_text:
+            raise Conflict("该镜头没有对白或旁白文本，无法生成配音")
+
+        speaker = (shot.get("speaker") or "").strip()
+        resolved_voice = (voice_override or "").strip()
+        prompt_wav_path = None
+        if speaker:
+            char_row = db.one(
+                conn,
+                "SELECT * FROM story_characters WHERE project_id = ? AND name = ? LIMIT 1",
+                (project_id, speaker),
+            )
+            if char_row:
+                if not resolved_voice and char_row.get("voice_preset"):
+                    resolved_voice = str(char_row["voice_preset"]).strip()
+                if char_row.get("voice_ref_asset_id"):
+                    ref_audio = db.one(
+                        conn,
+                        "SELECT path, kind FROM assets WHERE id = ?",
+                        (char_row["voice_ref_asset_id"],),
+                    )
+                    if ref_audio and ref_audio.get("kind") == "audio" and ref_audio.get("path"):
+                        prompt_wav_path = storage.resolve_media(ref_audio["path"])
+        tts_cfg = tts.get_config(conn)
+        shot_scene_id = shot["scene_id"]
+        shot_no = int(shot.get("shot_no") or 1)
+        shot_title = shot.get("title") or f"镜头 {shot_no}"
+
+        try:
+            audio_bytes, mime, ext = await tts.synthesize(
+                conn,
+                text=dialogue_text,
+                voice=resolved_voice,
+                prompt_wav_path=prompt_wav_path,
+                prompt_text=prompt_text,
+                speed=speed,
+                response_format=response_format,
+            )
+        except Conflict:
+            raise
+        except httpx.TimeoutException as exc:
+            raise Conflict("TTS 配音请求超时，请检查本地或上游配音服务状态") from exc
+        except httpx.HTTPError as exc:
+            raise Conflict(f"无法连接 TTS 服务：{type(exc).__name__}") from exc
+
+    record = await asyncio.to_thread(storage.save_audio_bytes, audio_bytes, mime, ext)
+    audio_dur_ms = int(record.get("duration_ms") or 0)
+    asset_id = db.new_id()
+    stamp = db.now()
+    provider_label = "CosyVoice TTS" if tts_cfg["provider"] == "cosyvoice" else (tts_cfg["model"] or "OpenAI TTS")
+
+    try:
+        with db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO assets
+                  (id, kind, path, thumb_path, poster_path, width, height, duration_ms, bytes,
+                   job_id, prompt, negative, model_id, model_name, channel_name, params, origin, meta,
+                   parent_id, root_id, tool, version, project_id, folder_id, created_at)
+                VALUES (?, 'audio', ?, NULL, NULL, NULL, NULL, ?, ?, NULL, ?, '', NULL, ?, ?, ?, 'audio', ?,
+                        NULL, ?, 'tts', 1, ?, NULL, ?)
+                """,
+                (
+                    asset_id,
+                    record["path"],
+                    record.get("duration_ms"),
+                    record["bytes"],
+                    dialogue_text[:500],
+                    provider_label,
+                    tts_cfg["provider"],
+                    db.dumps(
+                        {
+                            "voice": resolved_voice or tts_cfg.get("voice", ""),
+                            "speed": speed,
+                            "format": response_format,
+                        }
+                    ),
+                    db.dumps(
+                        {
+                            "shot_id": shot_id,
+                            "shot_title": shot_title,
+                            "speaker": speaker,
+                            "provider": tts_cfg["provider"],
+                            "mime": record["mime"],
+                        }
+                    ),
+                    asset_id,
+                    project_id,
+                    stamp,
+                ),
+            )
+            if sync_duration and audio_dur_ms > 0:
+                synced_ms = max(2000, min(120_000, audio_dur_ms + 300))
+                conn.execute(
+                    "UPDATE storyboard_shots SET audio_asset_id = ?, duration_ms = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                    (asset_id, synced_ms, stamp, shot_id, project_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE storyboard_shots SET audio_asset_id = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                    (asset_id, stamp, shot_id, project_id),
+                )
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+            asset_row = db.one(conn, "SELECT * FROM assets WHERE id = ?", (asset_id,))
+            board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
+            scene = next(s for s in board["scenes"] if s["id"] == shot_scene_id)
+            updated_shot = next(item for item in scene["shots"] if item["id"] == shot_id)
+    except Exception:
+        storage.delete_files(record.get("path"))
+        raise
+
+    return {
+        "asset": lineage.asset_brief(asset_row) if asset_row else None,
+        "shot": updated_shot,
+        "duration_ms": audio_dur_ms,
+        "synced_shot_duration_ms": updated_shot["duration_ms"],
+    }
+
+
+@router.post("/{project_id}/shots/{shot_id}/tts")
+async def generate_shot_tts(
+    project_id: str,
+    shot_id: str,
+    data: ShotTtsIn,
+):
+    return await _synthesize_for_shot(
+        project_id,
+        shot_id,
+        text_override=data.text,
+        voice_override=data.voice,
+        prompt_text=data.prompt_text,
+        speed=data.speed,
+        response_format=data.response_format,
+        sync_duration=data.sync_duration,
+    )
+
+
+@router.post("/{project_id}/storyboard/batch-tts")
+async def batch_generate_storyboard_tts(
+    project_id: str,
+    data: StoryboardBatchTtsIn,
+):
+    with db.connect() as conn:
+        _project_or_404(conn, project_id)
+        if not tts.get_config(conn)["configured"]:
+            raise Conflict("请先在「设置 → AI 配音引擎（TTS）」填写服务地址")
+        if data.scene_id:
+            _scene_or_404(conn, project_id, data.scene_id)
+            shots = db.rows(
+                conn,
+                """
+                SELECT sh.*
+                FROM storyboard_shots sh
+                WHERE sh.project_id = ? AND sh.scene_id = ?
+                ORDER BY sh.sort_order, sh.shot_no, sh.created_at
+                """,
+                (project_id, data.scene_id),
+            )
+        else:
+            shots = db.rows(
+                conn,
+                """
+                SELECT sh.*
+                FROM storyboard_shots sh
+                JOIN story_scenes sc ON sc.id = sh.scene_id
+                WHERE sh.project_id = ?
+                ORDER BY sc.sort_order, sc.scene_no, sc.created_at, sh.sort_order, sh.shot_no, sh.created_at
+                """,
+                (project_id,),
+            )
+        existing_audio_ids = {
+            row["id"]
+            for row in db.rows(
+                conn,
+                "SELECT id FROM assets WHERE project_id = ? AND kind = 'audio'",
+                (project_id,),
+            )
+        }
+
+    items: list[dict[str, Any]] = []
+    skipped_items: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+
+    # Strictly serial execution to avoid VRAM/RAM contention on local TTS servers.
+    for shot in shots:
+        sid = shot["id"]
+        shot_no = int(shot.get("shot_no") or 1)
+        if not (shot.get("dialogue") or "").strip():
+            skipped_items.append({"shot_id": sid, "shot_no": shot_no, "reason": "无对白/旁白"})
+            continue
+        if data.skip_existing and shot.get("audio_asset_id") and shot["audio_asset_id"] in existing_audio_ids:
+            skipped_items.append({"shot_id": sid, "shot_no": shot_no, "reason": "已有配音"})
+            continue
+        try:
+            res = await _synthesize_for_shot(
+                project_id,
+                sid,
+                voice_override=data.voice,
+                speed=data.speed,
+                response_format=data.response_format,
+                sync_duration=data.sync_duration,
+            )
+            items.append(
+                {
+                    "shot_id": sid,
+                    "shot_no": shot_no,
+                    "asset_id": res["asset"]["id"] if res.get("asset") else None,
+                    "duration_ms": res["duration_ms"],
+                    "synced_shot_duration_ms": res["synced_shot_duration_ms"],
+                }
+            )
+        except Conflict as exc:
+            errors.append({"shot_id": sid, "shot_no": shot_no, "error": exc.message})
+
+    with db.connect() as conn:
+        board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
+
+    return {
+        "generated": len(items),
+        "skipped": len(skipped_items),
+        "failed": len(errors),
+        "items": items,
+        "skipped_items": skipped_items,
+        "errors": errors,
+        "storyboard": board,
     }

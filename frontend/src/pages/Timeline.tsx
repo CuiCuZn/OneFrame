@@ -54,10 +54,18 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
   const [selected, setSelected] = useState<{ trackId: string; clipId: string } | null>(null);
   const [addClipTrack, setAddClipTrack] = useState<TimelineTrack | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [renderModalOpen, setRenderModalOpen] = useState(false);
+  const [burnSubtitles, setBurnSubtitles] = useState(true);
+  const [transition, setTransition] = useState<"none" | "fade">("fade");
+  const [transitionMs, setTransitionMs] = useState("300");
+  const [kenBurns, setKenBurns] = useState(false);
+  const [keepVideoAudio, setKeepVideoAudio] = useState(false);
+  const [bgmDucking, setBgmDucking] = useState(true);
   const [projectAssets, setProjectAssets] = useState<Asset[]>([]);
 
   const playRef = useRef({ playing: false, lastTs: 0, head: 0 });
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const totalDurationMs = useMemo(() => {
     let end = 0;
@@ -196,7 +204,19 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     return texts.join("\n");
   }, [tracks, playheadMs]);
 
+  const activeAudioClip = useMemo(() => {
+    for (const t of tracks) {
+      if (t.kind !== "audio" || t.muted) continue;
+      const found = t.clips.find(
+        (c) => playheadMs >= c.start_ms && playheadMs < c.start_ms + c.duration_ms && c.asset_id,
+      );
+      if (found) return found;
+    }
+    return null;
+  }, [tracks, playheadMs]);
+
   const activePreviewAsset = activeVideoClip?.asset_id ? assetMap[activeVideoClip.asset_id] : null;
+  const activeAudioAsset = activeAudioClip?.asset_id ? assetMap[activeAudioClip.asset_id] : null;
 
   useEffect(() => {
     const el = previewVideoRef.current;
@@ -211,6 +231,29 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
       el.pause();
     }
   }, [playheadMs, playing, activeVideoClip?.id, activePreviewAsset?.url]);
+
+  useEffect(() => {
+    const el = previewAudioRef.current;
+    if (!el) return;
+    if (!activeAudioClip || !activeAudioAsset) {
+      if (!el.paused) el.pause();
+      return;
+    }
+    el.volume = Math.max(0, Math.min(1, activeAudioClip.volume ?? 1));
+    const offsetSec = Math.max(0, ((playheadMs - activeAudioClip.start_ms) + activeAudioClip.trim_start_ms) / 1000);
+    if (Math.abs(el.currentTime - offsetSec) > (playing ? 0.45 : 0.12)) {
+      try {
+        el.currentTime = offsetSec;
+      } catch {
+        /* ignore before metadata loaded */
+      }
+    }
+    if (playing && el.paused) {
+      void el.play().catch(() => { /* ignore autoplay restriction */ });
+    } else if (!playing && !el.paused) {
+      el.pause();
+    }
+  }, [playheadMs, playing, activeAudioClip?.id, activeAudioClip?.volume, activeAudioAsset?.url]);
 
   const createTimeline = async (fromStoryboard: boolean) => {
     if (!resolvedProjectId) return;
@@ -262,7 +305,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
 
   const syncFromStoryboard = async () => {
     if (!resolvedProjectId || !timeline) return;
-    if (!window.confirm("从最新分镜重新生成画面轨与对白字幕轨？（当前版本会自动保存快照，音轨保留）")) {
+    if (!window.confirm("从最新分镜同步 V1 画面轨、A1 配音轨与 S1 字幕轨？（当前版本会自动保存快照，手动添加的 BGM 轨会保留）")) {
       return;
     }
     try {
@@ -270,7 +313,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
       setTimeline(updated);
       setTracks(updated.tracks);
       setDirty(false);
-      toast("已从分镜同步最新镜头与对白", "success");
+      toast("已从分镜同步 V1 / A1 配音 / S1 字幕三轨", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "同步失败", "error");
     }
@@ -298,14 +341,40 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     }
     setRendering(true);
     try {
-      const res = await api.timelines.render(resolvedProjectId, timeline.id);
+      const res = await api.timelines.render(resolvedProjectId, timeline.id, {
+        burn_subtitles: burnSubtitles,
+        transition,
+        transition_ms: Math.max(50, Math.min(2000, Number(transitionMs) || 300)),
+        ken_burns: kenBurns,
+        keep_video_audio: keepVideoAudio,
+        bgm_ducking: bgmDucking,
+      });
       setRenderedAsset(res.item);
+      setRenderModalOpen(false);
       toast("成片 MP4 已合成并保存到本项目作品库！", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "合成导出失败", "error");
     } finally {
       setRendering(false);
     }
+  };
+
+  const addBgmTrack = () => {
+    const audioCount = tracks.filter((t) => t.kind === "audio").length;
+    const nextIdx = audioCount + 1;
+    const newTrack: TimelineTrack = {
+      id: `a${nextIdx}`,
+      kind: "audio",
+      name: `背景音乐 / BGM A${nextIdx}`,
+      muted: false,
+      clips: [],
+    };
+    mutateTracks((current) => {
+      const subIdx = current.findIndex((t) => t.kind === "subtitle");
+      if (subIdx === -1) return [...current, newTrack];
+      return [...current.slice(0, subIdx), newTrack, ...current.slice(subIdx)];
+    });
+    toast(`已新增音轨「${newTrack.name}」，可点击「添加」放入 BGM 并调低音量`, "success");
   };
 
   const mutateTracks = (fn: (current: TimelineTrack[]) => TimelineTrack[]) => {
@@ -467,6 +536,7 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                   </div>
                 )}
                 {activeSubText && <div className="timeline-sub-overlay">{activeSubText}</div>}
+                <audio ref={previewAudioRef} src={activeAudioAsset?.url || undefined} hidden />
               </div>
               <div className="timeline-transport">
                 <Button
@@ -603,12 +673,15 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                 <Button size="sm" variant="ghost" icon={<RefreshCw size={13} />} onClick={() => void syncFromStoryboard()}>
                   同步分镜
                 </Button>
+                <Button size="sm" variant="ghost" icon={<Headphones size={13} />} onClick={addBgmTrack}>
+                  + BGM 轨
+                </Button>
                 <Button
                   size="sm"
                   variant="primary"
                   icon={<Film size={13} />}
                   loading={rendering}
-                  onClick={() => void renderMp4()}
+                  onClick={() => setRenderModalOpen(true)}
                 >
                   合成导出 MP4
                 </Button>
@@ -787,6 +860,87 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                 </div>
               </button>
             ))}
+        </div>
+      </Modal>
+
+      <Modal
+        open={renderModalOpen}
+        title="成片渲染与导出选项"
+        subtitle="由本机 FFmpeg 合成 MP4 并自动存入本项目作品库与配套外挂字幕轨"
+        onClose={() => !rendering && setRenderModalOpen(false)}
+        width={520}
+        footer={
+          <>
+            <Button variant="ghost" disabled={rendering} onClick={() => setRenderModalOpen(false)}>
+              取消
+            </Button>
+            <Button variant="primary" icon={<Film size={14} />} loading={rendering} onClick={() => void renderMp4()}>
+              开始合成导出 MP4
+            </Button>
+          </>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <Field label="镜头转场">
+              <select
+                className="select"
+                value={transition}
+                onChange={(e) => setTransition(e.target.value as "none" | "fade")}
+              >
+                <option value="none">直切（无转场，最快）</option>
+                <option value="fade">平滑叠化（xfade）</option>
+              </select>
+            </Field>
+            <Field label="转场时长（毫秒）">
+              <select
+                className="select"
+                value={transitionMs}
+                onChange={(e) => setTransitionMs(e.target.value)}
+                disabled={transition === "none"}
+              >
+                <option value="200">200 ms（干脆）</option>
+                <option value="300">300 ms（推荐）</option>
+                <option value="500">500 ms（柔和）</option>
+                <option value="800">800 ms（抒情）</option>
+              </select>
+            </Field>
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 9, fontSize: 12.5 }}>
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={burnSubtitles}
+                onChange={(e) => setBurnSubtitles(e.target.checked)}
+              />
+              烧录中文硬字幕（将 S1 字幕轨以微软雅黑描边样式压入画面）
+            </label>
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={kenBurns}
+                onChange={(e) => setKenBurns(e.target.checked)}
+              />
+              静图缓慢微推镜（对 V1 中的静态图片启用 Ken Burns 推镜动态）
+            </label>
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={keepVideoAudio}
+                onChange={(e) => setKeepVideoAudio(e.target.checked)}
+              />
+              保留 V1 视频原声（自动检测含音轨的生成视频并参与最终混音）
+            </label>
+            <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={bgmDucking}
+                onChange={(e) => setBgmDucking(e.target.checked)}
+              />
+              A2 背景音乐自动避让（A1 配音发声时自动压低 A2 BGM 音量）
+            </label>
+          </div>
         </div>
       </Modal>
 

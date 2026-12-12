@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS channels (
   headers TEXT NOT NULL DEFAULT '{}',
   enabled INTEGER NOT NULL DEFAULT 1,
   note TEXT NOT NULL DEFAULT '',
+  max_concurrency INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -210,6 +211,19 @@ CREATE TABLE IF NOT EXISTS story_scenes (
 );
 CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no);
 
+CREATE TABLE IF NOT EXISTS story_characters (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  appearance TEXT NOT NULL DEFAULT '',
+  voice_preset TEXT NOT NULL DEFAULT '',
+  voice_ref_asset_id TEXT,
+  ref_asset_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at);
+
 CREATE TABLE IF NOT EXISTS storyboard_shots (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -221,7 +235,10 @@ CREATE TABLE IF NOT EXISTS storyboard_shots (
   camera_move TEXT NOT NULL DEFAULT '固定',
   duration_ms INTEGER NOT NULL DEFAULT 4000,
   prompt TEXT NOT NULL DEFAULT '',
+  video_prompt TEXT NOT NULL DEFAULT '',
+  speaker TEXT NOT NULL DEFAULT '',
   dialogue TEXT NOT NULL DEFAULT '',
+  audio_asset_id TEXT,
   notes TEXT NOT NULL DEFAULT '',
   ref_asset_ids TEXT NOT NULL DEFAULT '[]',
   hero_asset_id TEXT,
@@ -895,6 +912,47 @@ def _migrate_v13(conn: sqlite3.Connection, source: Path | None = None) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
 
 
+def _migrate_v14(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v14 adds story_characters and extends storyboard_shots with video_prompt, speaker, audio_asset_id."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    shot_cols = set(_table_columns(conn, "storyboard_shots")) if "storyboard_shots" in tables else set()
+    needs_backup = "story_characters" not in tables or (
+        "storyboard_shots" in tables
+        and not ({"video_prompt", "speaker", "audio_asset_id"} <= shot_cols)
+    )
+    if needs_backup:
+        _backup_copy(conn, source or config.DB_PATH, ".v13.bak")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS story_characters (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          appearance TEXT NOT NULL DEFAULT '',
+          voice_preset TEXT NOT NULL DEFAULT '',
+          voice_ref_asset_id TEXT,
+          ref_asset_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at)"
+    )
+    if "storyboard_shots" in tables:
+        if "video_prompt" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN video_prompt TEXT NOT NULL DEFAULT ''")
+        if "speaker" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN speaker TEXT NOT NULL DEFAULT ''")
+        if "audio_asset_id" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN audio_asset_id TEXT")
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -909,7 +967,7 @@ def init_db() -> None:
                 cur_ver = int(raw_ver or 0)
             except (TypeError, ValueError):
                 cur_ver = 0
-            if 0 < cur_ver < 13:
+            if 0 < cur_ver < 14:
                 _backup_copy(conn, config.DB_PATH, f".v{cur_ver}.bak")
         conn.executescript(SCHEMA)
         for key, value in config.DEFAULT_SETTINGS.items():
@@ -927,6 +985,9 @@ def init_db() -> None:
         _migrate_v11(conn)
         _migrate_v12(conn)
         _migrate_v13(conn)
+        _migrate_v14(conn)
+        if "max_concurrency" not in _table_columns(conn, "channels"):
+            conn.execute("ALTER TABLE channels ADD COLUMN max_concurrency INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
@@ -942,6 +1003,7 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shot_assets_asset ON shot_assets(asset_id)")
@@ -956,7 +1018,7 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_library_facets_lookup ON library_facets(field, level, value, item_id)"
         )
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '13') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '14') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 
