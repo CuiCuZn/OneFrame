@@ -52,9 +52,10 @@ _IMAGE_EXT_MIMES: dict[str, str] = {
     ".gif": "image/gif",
 }
 
-# 8GB VRAM friendly video sizes aligned to 32px (required by Wan 2.2).
+# 8GB VRAM friendly video sizes aligned to 32px (required by Wan 2.2 / MiniMax H3).
 _VIDEO_RES_LONG_EDGE: dict[str, int] = {
     "480p": 832,
+    "540p": 960,
     "720p": 1280,
     "1080p": 1920,
 }
@@ -67,6 +68,13 @@ _VIDEO_EXACT_SIZES: dict[tuple[str, str], tuple[int, int]] = {
     ("480p", "3:4"): (544, 704),
     ("480p", "3:2"): (768, 512),
     ("480p", "2:3"): (512, 768),
+    ("540p", "16:9"): (960, 544),
+    ("540p", "9:16"): (544, 960),
+    ("540p", "1:1"): (704, 704),
+    ("540p", "4:3"): (832, 608),
+    ("540p", "3:4"): (608, 832),
+    ("540p", "3:2"): (864, 576),
+    ("540p", "2:3"): (576, 864),
     ("720p", "16:9"): (1280, 704),
     ("720p", "9:16"): (704, 1280),
     ("720p", "1:1"): (960, 960),
@@ -77,6 +85,13 @@ _VIDEO_EXACT_SIZES: dict[tuple[str, str], tuple[int, int]] = {
     ("1080p", "16:9"): (1920, 1088),
     ("1080p", "9:16"): (1088, 1920),
     ("1080p", "1:1"): (1440, 1440),
+}
+
+_DEFAULT_VIDEO_MEGAPIXELS: dict[str, float] = {
+    "480p": 0.4,
+    "540p": 0.5,
+    "720p": 0.9,
+    "1080p": 2.0,
 }
 
 # ── Built-in ready-to-run ComfyUI API Format workflow templates ───────────────
@@ -380,6 +395,363 @@ COMFYUI_SDXL_TEMPLATE: dict[str, Any] = {
     },
 }
 
+COMFYUI_TELA_H3_T2V_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "46",
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "default_width": 960,
+    "default_height": 544,
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        "5": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": "{{width}}",
+                "height": "{{height}}",
+                "length": "{{frames}}",
+            },
+        },
+        "6": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "branch",
+            },
+        },
+        "68": {
+            "class_type": "MieTelaFL2VASampler",
+            "inputs": {
+                "samples": ["5", 0],
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "start_from": "empty latent",
+                "sampler": "pika_6",
+                "steps": 6,
+                "denoise": 1.0,
+                "seed": "{{seed}}",
+                "video_shift": 12.0,
+                "prompt": "{{prompt}}",
+                "vram_budget": "6gb",
+                "lora_stack": ["6", 0],
+                "vae_tileshare": False,
+                "force_single_pass": False,
+                "attention_mode": "spark",
+                "scheduler": "default",
+                "audio_shift": 3.0,
+                "custom_vram_budget": "",
+                "live_preview": False,
+                "preview_interval": 1.0,
+                "preview_size": 256,
+                "preview_frames": 1,
+                "preview_fps": 12,
+                "preview_decoder": "Latent2RGB",
+            },
+        },
+        "46": {
+            "class_type": "VHS_VideoCombine",
+            "inputs": {
+                "images": ["68", 2],
+                "audio": ["68", 1],
+                "frame_rate": "{{fps}}",
+                "loop_count": 0,
+                "filename_prefix": "OneFrame/TelaH3_T2V",
+                "format": "video/h264-mp4",
+                "pix_fmt": "yuv420p",
+                "crf": 19,
+                "save_metadata": True,
+                "trim_to_audio": False,
+                "pingpong": False,
+                "save_output": True,
+            },
+        },
+    },
+}
+
+COMFYUI_TELA_H3_I2V_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "46",
+    "require_reference": True,
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "default_megapixels": 0.5,
+    "megapixels_map": {
+        "480p": 0.4,
+        "540p": 0.5,
+        "720p": 0.9,
+    },
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        "1": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{first_frame}}",
+            },
+        },
+        "77": {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {
+                "image": ["1", 0],
+                "upscale_method": "area",
+                "megapixels": "{{megapixels}}",
+                "resolution_steps": 32,
+            },
+        },
+        "78": {
+            "class_type": "GetImageSize",
+            "inputs": {
+                "image": ["77", 0],
+            },
+        },
+        "5": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": ["78", 0],
+                "height": ["78", 1],
+                "length": "{{frames}}",
+            },
+        },
+        "6": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "branch",
+            },
+        },
+        "69": {
+            "class_type": "MieTelaFL2VASampler",
+            "inputs": {
+                "samples": ["5", 0],
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "start_from": "empty latent",
+                "sampler": "pika_6",
+                "steps": 6,
+                "denoise": 1.0,
+                "seed": "{{seed}}",
+                "video_shift": 12.0,
+                "prompt": "{{prompt}}",
+                "vram_budget": "auto",
+                "lora_stack": ["6", 0],
+                "first_frame": ["77", 0],
+                "vae_tileshare": False,
+                "force_single_pass": False,
+                "attention_mode": "spark",
+                "scheduler": "default",
+                "audio_shift": 3.0,
+                "custom_vram_budget": "",
+                "live_preview": False,
+                "preview_interval": 1.0,
+                "preview_size": 256,
+                "preview_frames": 1,
+                "preview_fps": 12,
+                "preview_decoder": "Latent2RGB",
+            },
+        },
+        "46": {
+            "class_type": "VHS_VideoCombine",
+            "inputs": {
+                "images": ["69", 2],
+                "audio": ["69", 1],
+                "frame_rate": "{{fps}}",
+                "loop_count": 0,
+                "filename_prefix": "OneFrame/TelaH3_I2V",
+                "format": "video/h264-mp4",
+                "pix_fmt": "yuv420p",
+                "crf": 19,
+                "save_metadata": True,
+                "trim_to_audio": False,
+                "pingpong": False,
+                "save_output": True,
+            },
+        },
+    },
+}
+
+COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "47",
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "base_resolution": "480p",
+    "default_width": 1280,
+    "default_height": 704,
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        "73": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_0}}",
+            },
+        },
+        "74": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_1}}",
+            },
+        },
+        "75": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_2}}",
+            },
+        },
+        "5": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": "{{base_width}}",
+                "height": "{{base_height}}",
+                "length": "{{frames}}",
+            },
+        },
+        "6": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "branch",
+            },
+        },
+        "57": {
+            "class_type": "MieTelaRef2VASampler",
+            "inputs": {
+                "samples": ["5", 0],
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "start_from": "empty latent",
+                "sampler": "pika_6",
+                "steps": 6,
+                "denoise": 1.0,
+                "seed": "{{seed}}",
+                "video_shift": 12.0,
+                "prompt": "{{prompt}}",
+                "vram_budget": "6gb",
+                "lora_stack": ["6", 0],
+                "reference_images.ref_image_0": ["73", 0],
+                "reference_images.ref_image_1": ["74", 0],
+                "reference_images.ref_image_2": ["75", 0],
+                "vae_tileshare": False,
+                "force_single_pass": False,
+                "attention_mode": "spark",
+                "scheduler": "default",
+                "audio_shift": 3.0,
+                "custom_vram_budget": "",
+                "live_preview": False,
+                "preview_interval": 1.0,
+                "preview_size": 256,
+                "preview_frames": 1,
+                "preview_fps": 12,
+                "preview_decoder": "Latent2RGB",
+                "persona_pack": "",
+            },
+        },
+        "8": {
+            "class_type": "LatentUpscaleModelLoader",
+            "inputs": {
+                "model_name": "minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors",
+            },
+        },
+        "9": {
+            "class_type": "MiniMaxH3LatentUpscaleWithModel",
+            "inputs": {
+                "model": ["8", 0],
+                "samples": ["57", 3],
+                "width": "{{width}}",
+                "height": "{{height}}",
+            },
+        },
+        "7": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+                "strength": 0.75,
+                "apply_mode": "branch",
+            },
+        },
+        "60": {
+            "class_type": "MieTelaRef2VASampler",
+            "inputs": {
+                "samples": ["9", 0],
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "start_from": "input latent",
+                "sampler": "euler",
+                "steps": 3,
+                "denoise": 0.2,
+                "seed": "{{seed}}",
+                "video_shift": 12.0,
+                "prompt": "{{prompt}}",
+                "vram_budget": "6gb",
+                "lora_stack": ["7", 0],
+                "reference_images.ref_image_0": ["73", 0],
+                "reference_images.ref_image_1": ["74", 0],
+                "reference_images.ref_image_2": ["75", 0],
+                "vae_tileshare": False,
+                "force_single_pass": False,
+                "attention_mode": "spark",
+                "scheduler": "default",
+                "audio_shift": 3.0,
+                "custom_vram_budget": "",
+                "live_preview": False,
+                "preview_interval": 1.0,
+                "preview_size": 256,
+                "preview_frames": 1,
+                "preview_fps": 12,
+                "preview_decoder": "Latent2RGB",
+                "persona_pack": "",
+            },
+        },
+        "47": {
+            "class_type": "VHS_VideoCombine",
+            "inputs": {
+                "images": ["60", 2],
+                "audio": ["57", 1],
+                "frame_rate": "{{fps}}",
+                "loop_count": 0,
+                "filename_prefix": "OneFrame/TelaH3_Ref2VA",
+                "format": "video/h264-mp4",
+                "pix_fmt": "yuv420p",
+                "crf": 19,
+                "save_metadata": True,
+                "trim_to_audio": False,
+                "pingpong": False,
+                "save_output": True,
+            },
+        },
+    },
+}
+
 DEFAULT_COMFYUI_CONFIG: dict[str, Any] = {
     "comfyui": copy.deepcopy(COMFYUI_Z_IMAGE_TURBO_TEMPLATE),
 }
@@ -457,14 +829,19 @@ def resolve_dimensions(
 
 
 def resolve_frames(params: dict[str, Any], cfg: dict[str, Any]) -> tuple[int, int]:
-    """Compute Wan/ComfyUI-compatible ``4k + 1`` frame count and fps."""
+    """Compute video-model compatible frame count (default ``4k + 1``; supports ``frame_step``/``frame_offset`` e.g. ``17k + 5``) and fps."""
 
     try:
         fps = max(1, int(round(float(params.get("fps") or cfg.get("fps") or 24))))
     except (TypeError, ValueError):
         fps = 24
 
-    min_frames = max(1, int(cfg.get("min_frames") or 17))
+    frame_step = max(1, int(cfg.get("frame_step") or 4))
+    raw_offset = cfg.get("frame_offset")
+    frame_offset = max(0, int(raw_offset)) if raw_offset is not None else 1
+    frame_round = str(cfg.get("frame_round") or "nearest").strip().lower()
+
+    min_frames = max(frame_offset, int(cfg.get("min_frames") or 17))
     max_frames = max(min_frames, int(cfg.get("max_frames") or 81))
 
     raw_frames: int | None = None
@@ -481,18 +858,74 @@ def resolve_frames(params: dict[str, Any], cfg: dict[str, Any]) -> tuple[int, in
             try:
                 seconds = float(str(dur_val))
                 if seconds > 0:
-                    raw_frames = int(round(seconds * fps)) + 1
+                    if frame_round == "ceil":
+                        raw_frames = int(round(seconds * fps))
+                    else:
+                        raw_frames = int(round(seconds * fps)) + frame_offset
             except (TypeError, ValueError):
                 pass
     if raw_frames is None:
         raw_frames = int(cfg.get("default_frames") or 49)
 
-    # Align to 4k + 1 (Wan 2.2 / video VAE temporal stride requirement).
-    aligned = max(0, int(round((raw_frames - 1) / 4))) * 4 + 1
-    min_aligned = ((max(1, min_frames) - 1 + 3) // 4) * 4 + 1
-    max_aligned = max(min_aligned, ((max_frames - 1) // 4) * 4 + 1)
+    # Align to ``frame_step * k + frame_offset`` (Wan 2.2: 4k + 1; MiniMax H3: 17k + 5).
+    if frame_round == "ceil":
+        k = max(0, (raw_frames - frame_offset + frame_step - 1) // frame_step)
+    else:
+        k = max(0, int(round((raw_frames - frame_offset) / frame_step)))
+    aligned = k * frame_step + frame_offset
+    min_k = max(0, (max(frame_offset, min_frames) - frame_offset + frame_step - 1) // frame_step)
+    min_aligned = min_k * frame_step + frame_offset
+    max_k = max(min_k, (max_frames - frame_offset) // frame_step)
+    max_aligned = max_k * frame_step + frame_offset
     aligned = max(min_aligned, min(max_aligned, aligned))
     return aligned, fps
+
+
+def resolve_megapixels(params: dict[str, Any], cfg: dict[str, Any]) -> float:
+    raw_mp = params.get("megapixels")
+    if raw_mp not in (None, ""):
+        try:
+            val = float(str(raw_mp))
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    resolution = str(params.get("resolution") or "").strip().lower()
+    mp_map = cfg.get("megapixels_map")
+    if isinstance(mp_map, dict) and resolution:
+        for key, val in mp_map.items():
+            if str(key).strip().lower() == resolution:
+                try:
+                    num = float(val)
+                    if num > 0:
+                        return num
+                except (TypeError, ValueError):
+                    pass
+    if resolution in _DEFAULT_VIDEO_MEGAPIXELS:
+        return _DEFAULT_VIDEO_MEGAPIXELS[resolution]
+    try:
+        default_mp = float(cfg.get("default_megapixels") or 0.5)
+        if default_mp > 0:
+            return default_mp
+    except (TypeError, ValueError):
+        pass
+    return 0.5
+
+
+def _has_unresolved_ref_placeholder(value: Any, mapping: dict[str, Any]) -> bool:
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    if not stripped:
+        return True
+    ref_vars = [
+        m.group(1)
+        for m in _PLACEHOLDER_RE.finditer(stripped)
+        if m.group(1).startswith(("first_frame", "ref_image"))
+    ]
+    if not ref_vars:
+        return False
+    return any(var not in mapping for var in ref_vars)
 
 
 def _resolve_seed(params: dict[str, Any]) -> int:
@@ -704,11 +1137,38 @@ class ComfyUIAdapter(Adapter):
         uploaded_names: list[str],
     ) -> tuple[dict[str, Any], int]:
         req = ctx.request
+        if cfg.get("require_reference") and not uploaded_names:
+            raise Unsupported("当前模型至少需要上传 1 张首帧图或参考图")
+
         workflow = copy.deepcopy(cfg["workflow"])
         width, height = resolve_dimensions(ctx.modality, req.params, cfg)
+        base_res = str(cfg.get("base_resolution") or "").strip().lower()
+        if base_res:
+            base_params = {k: v for k, v in req.params.items() if k != "size"}
+            base_params["resolution"] = base_res
+            base_width, base_height = resolve_dimensions(ctx.modality, base_params, cfg)
+        else:
+            base_width, base_height = width, height
         frames, fps = resolve_frames(req.params, cfg)
+        megapixels = resolve_megapixels(req.params, cfg)
         seed = _resolve_seed(req.params)
         negative = req.negative if req.negative else str(cfg.get("default_negative") or "")
+
+        raw_dur = (
+            req.params.get("duration")
+            if req.params.get("duration") not in (None, "")
+            else req.params.get("seconds")
+        )
+        duration_val: int | float
+        try:
+            parsed_dur = (
+                float(str(raw_dur))
+                if raw_dur not in (None, "")
+                else float(cfg.get("default_duration") or round(frames / fps, 2))
+            )
+            duration_val = int(parsed_dur) if parsed_dur == int(parsed_dur) else parsed_dur
+        except (TypeError, ValueError):
+            duration_val = round(frames / fps, 2)
 
         mapping: dict[str, Any] = {
             "prompt": req.prompt,
@@ -716,16 +1176,19 @@ class ComfyUIAdapter(Adapter):
             "model": req.model,
             "width": width,
             "height": height,
+            "base_width": base_width,
+            "base_height": base_height,
             "size": f"{width}x{height}",
             "aspect": str(req.params.get("aspect_ratio") or req.params.get("aspect") or ""),
             "resolution": str(req.params.get("resolution") or ""),
+            "megapixels": megapixels,
             "seed": seed,
             "count": int(req.count),
             "batch_size": int(req.count),
             "frames": frames,
             "length": frames,
             "fps": fps,
-            "duration": req.params.get("duration") or req.params.get("seconds") or "",
+            "duration": duration_val,
         }
         if uploaded_names:
             mapping["first_frame"] = uploaded_names[0]
@@ -734,30 +1197,29 @@ class ComfyUIAdapter(Adapter):
                 mapping[f"ref_image_{idx}"] = name
                 mapping[f"first_frame_{idx}"] = name
 
-        # Prune optional LoadImage nodes when no reference / first_frame image is provided.
+        # Prune optional / unused LoadImage nodes (both 0-ref T2V fallback and unused multi-ref slots).
+        pruned_nodes: set[str] = set()
         if not uploaded_names:
-            pruned_nodes: set[str] = set()
             explicit_node = cfg.get("first_frame_node_id")
             if explicit_node is not None and str(explicit_node) in workflow:
                 pruned_nodes.add(str(explicit_node))
-            for nid, node in list(workflow.items()):
-                if not isinstance(node, dict) or node.get("class_type") != "LoadImage":
+        for nid, node in list(workflow.items()):
+            if not isinstance(node, dict) or node.get("class_type") != "LoadImage":
+                continue
+            image_val = (node.get("inputs") or {}).get("image")
+            if _has_unresolved_ref_placeholder(image_val, mapping):
+                pruned_nodes.add(str(nid))
+        for nid in pruned_nodes:
+            workflow.pop(nid, None)
+        if pruned_nodes:
+            for node in workflow.values():
+                if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
                     continue
-                image_val = (node.get("inputs") or {}).get("image")
-                if isinstance(image_val, str) and (
-                    "{{first_frame" in image_val or "{{ref_image" in image_val or not image_val.strip()
-                ):
-                    pruned_nodes.add(str(nid))
-            for nid in pruned_nodes:
-                workflow.pop(nid, None)
-            if pruned_nodes:
-                for node in workflow.values():
-                    if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
-                        continue
-                    inputs = node["inputs"]
-                    for key in list(inputs.keys()):
-                        if _is_link_to(inputs[key], pruned_nodes):
-                            inputs.pop(key, None)
+                inputs = node["inputs"]
+                for key in list(inputs.keys()):
+                    if _is_link_to(inputs[key], pruned_nodes):
+                        inputs.pop(key, None)
+        if not uploaded_names:
             ff_input = cfg.get("first_frame_input")
             if (
                 isinstance(ff_input, list)

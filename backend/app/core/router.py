@@ -156,6 +156,10 @@ def check(conn: sqlite3.Connection, model: dict[str, Any], req: GenRequest) -> N
             raise Unsupported("当前模型不支持参考图")
         if len(req.refs) > max_refs:
             raise Unsupported(f"当前模型最多接受 {max_refs} 张参考图")
+    else:
+        comfy_cfg = (model.get("overrides") or {}).get("comfyui")
+        if isinstance(comfy_cfg, dict) and comfy_cfg.get("require_reference"):
+            raise Unsupported("当前模型至少需要上传 1 张首帧图或参考图")
     max_count = int(caps.get("max_count", 1))
     if req.count > max_count:
         raise Unsupported(f"当前模型单次最多生成 {max_count} 张")

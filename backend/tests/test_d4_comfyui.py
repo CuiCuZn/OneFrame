@@ -15,15 +15,19 @@ from PIL import Image
 
 from app import db
 from app.core import worker
-from app.errors import ProviderError
+from app.errors import ProviderError, Unsupported
 from app.main import app
 from app.providers.base import GenRequest, Output, ProviderContext, RefImage, SubmitResult
 from app.providers.comfyui import (
+    COMFYUI_TELA_H3_I2V_TEMPLATE,
+    COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE,
+    COMFYUI_TELA_H3_T2V_TEMPLATE,
     COMFYUI_WAN22_TI2V_TEMPLATE,
     COMFYUI_Z_IMAGE_TURBO_TEMPLATE,
     ComfyUIAdapter,
     resolve_dimensions,
     resolve_frames,
+    resolve_megapixels,
 )
 
 
@@ -525,3 +529,323 @@ def test_channel_concurrency_lock_serializes_comfyui_image_and_video(monkeypatch
     assert worker.JobRunner._channel_limit("openai_image", None) is None
     assert worker.JobRunner._channel_limit("openai_image", 1) == 1
     assert comfy_ch_id
+
+
+def test_comfyui_tela_h3_17k_plus_5_frames_and_540p_dimensions():
+    assert resolve_dimensions("video", {"aspect_ratio": "16:9", "resolution": "540p"}, {"align": 32}) == (960, 544)
+    assert resolve_dimensions("video", {"aspect_ratio": "9:16", "resolution": "540p"}, {"align": 32}) == (544, 960)
+    assert resolve_dimensions("video", {"aspect_ratio": "1:1", "resolution": "540p"}, {"align": 32}) == (704, 704)
+
+    h3_cfg = {
+        "fps": 24,
+        "frame_step": 17,
+        "frame_offset": 5,
+        "frame_round": "ceil",
+        "default_frames": 124,
+        "min_frames": 56,
+        "max_frames": 243,
+    }
+    assert resolve_frames({}, h3_cfg) == (124, 24)
+    assert resolve_frames({"duration": "2"}, h3_cfg) == (56, 24)
+    assert resolve_frames({"duration": "3"}, h3_cfg) == (73, 24)
+    assert resolve_frames({"duration": "4"}, h3_cfg) == (107, 24)
+    assert resolve_frames({"duration": "5"}, h3_cfg) == (124, 24)
+    assert resolve_frames({"duration": "6"}, h3_cfg) == (158, 24)
+    assert resolve_frames({"duration": "8"}, h3_cfg) == (192, 24)
+    assert resolve_frames({"duration": "10"}, h3_cfg) == (243, 24)
+    assert resolve_frames({"duration": "15"}, h3_cfg) == (243, 24)
+
+    assert resolve_megapixels({"resolution": "480p"}, COMFYUI_TELA_H3_I2V_TEMPLATE) == 0.4
+    assert resolve_megapixels({"resolution": "540p"}, COMFYUI_TELA_H3_I2V_TEMPLATE) == 0.5
+    assert resolve_megapixels({"resolution": "720p"}, COMFYUI_TELA_H3_I2V_TEMPLATE) == 0.9
+    assert resolve_megapixels({}, COMFYUI_TELA_H3_I2V_TEMPLATE) == 0.5
+
+
+@pytest.mark.asyncio
+async def test_comfyui_tela_h3_t2v_and_i2v_vhs_mp4_and_require_ref():
+    adapter = ComfyUIAdapter()
+    fake_mp4 = b"\x00\x00\x00\x18ftypmp42tela-h3-audio-video"
+    submitted: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/upload/image":
+            return httpx.Response(200, json={"name": "hero_first.png", "subfolder": "", "type": "input"})
+        if request.method == "POST" and request.url.path == "/prompt":
+            submitted.append(json.loads(request.content.decode("utf-8"))["prompt"])
+            return httpx.Response(200, json={"prompt_id": f"pid-h3-{len(submitted)}"})
+        if request.method == "GET" and request.url.path.startswith("/history/pid-h3-"):
+            pid = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200,
+                json={
+                    pid: {
+                        "status": {"status_str": "success", "completed": True},
+                        "outputs": {
+                            "46": {
+                                "gifs": [
+                                    {
+                                        "filename": "TelaH3_00001-audio.mp4",
+                                        "subfolder": "OneFrame",
+                                        "type": "output",
+                                        "format": "video/h264-mp4",
+                                    }
+                                ]
+                            }
+                        },
+                    }
+                },
+            )
+        if request.method == "GET" and request.url.path == "/view":
+            return httpx.Response(200, content=fake_mp4, headers={"content-type": "video/mp4"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        # 1. T2V
+        ctx_t2v = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_T2V_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-fl2va-int4.safetensors",
+                prompt="一只橘猫说：<d>[Chinese] 你好呀！</d>",
+                params={"duration": "5", "resolution": "540p", "aspect_ratio": "16:9", "seed": 123},
+            ),
+        )
+        sub_t2v = await adapter.submit(ctx_t2v)
+        wf_t2v = submitted[0]
+        assert wf_t2v["5"]["inputs"] == {"width": 960, "height": 544, "length": 124}
+        assert wf_t2v["68"]["inputs"]["checkpoint"] == "minimax-h3-fl2va-int4.safetensors"
+        assert wf_t2v["68"]["inputs"]["seed"] == 123
+        assert wf_t2v["46"]["inputs"]["frame_rate"] == 24
+        polled = await adapter.poll(ctx_t2v, sub_t2v)
+        assert polled.done is True
+        assert polled.outputs[0].kind == "video"
+        assert polled.outputs[0].mime == "video/mp4"
+
+        # 2. I2V without reference fails fast
+        ctx_i2v_missing = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_I2V_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-fl2va-int4.safetensors",
+                prompt="镜头缓慢推进",
+                refs=[],
+                params={"duration": "5", "resolution": "540p"},
+            ),
+        )
+        with pytest.raises(Unsupported):
+            await adapter.submit(ctx_i2v_missing)
+
+        # 3. I2V with first_frame uploads and scales via megapixels
+        ctx_i2v = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_I2V_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-fl2va-int4.safetensors",
+                prompt="镜头缓慢推进",
+                refs=[RefImage(name="hero", mime="image/png", data=_png_bytes(), role="first_frame")],
+                params={"duration": "8", "resolution": "540p", "seed": 77},
+            ),
+        )
+        await adapter.submit(ctx_i2v)
+        wf_i2v = submitted[1]
+        assert wf_i2v["1"]["inputs"]["image"] == "hero_first.png"
+        assert wf_i2v["77"]["inputs"]["megapixels"] == 0.5
+        assert wf_i2v["5"]["inputs"]["length"] == 192
+        assert wf_i2v["69"]["inputs"]["first_frame"] == ["77", 0]
+
+
+@pytest.mark.asyncio
+async def test_comfyui_tela_h3_ref2va_partial_and_full_ref_pruning():
+    adapter = ComfyUIAdapter()
+    submitted: list[dict[str, Any]] = []
+    upload_idx = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal upload_idx
+        if request.method == "POST" and request.url.path == "/upload/image":
+            upload_idx += 1
+            return httpx.Response(200, json={"name": f"ref_{upload_idx}.png", "subfolder": "", "type": "input"})
+        if request.method == "POST" and request.url.path == "/prompt":
+            submitted.append(json.loads(request.content.decode("utf-8"))["prompt"])
+            return httpx.Response(200, json={"prompt_id": f"pid-ref-{len(submitted)}"})
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        # Case A: 1 ref image -> keeps node 73, prunes nodes 74 & 75 and unlinks from 57 & 60
+        ctx_one = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-ref2va-int4.safetensors",
+                prompt="<Picture 1> 的小猫在书桌前说话",
+                refs=[RefImage(name="c1", mime="image/png", data=_png_bytes(), role="character")],
+                params={"duration": "5", "resolution": "720p", "aspect_ratio": "16:9"},
+            ),
+        )
+        await adapter.submit(ctx_one)
+        wf1 = submitted[0]
+        assert "73" in wf1 and wf1["73"]["inputs"]["image"] == "ref_1.png"
+        assert "74" not in wf1 and "75" not in wf1
+        assert wf1["57"]["inputs"]["reference_images.ref_image_0"] == ["73", 0]
+        assert "reference_images.ref_image_1" not in wf1["57"]["inputs"]
+        assert "reference_images.ref_image_2" not in wf1["57"]["inputs"]
+        assert wf1["60"]["inputs"]["reference_images.ref_image_0"] == ["73", 0]
+        assert "reference_images.ref_image_1" not in wf1["60"]["inputs"]
+        assert wf1["5"]["inputs"] == {"width": 832, "height": 480, "length": 124}
+        assert wf1["9"]["inputs"]["width"] == 1280
+        assert wf1["9"]["inputs"]["height"] == 704
+
+        # Case B: 3 ref images + 9:16 portrait + 10s -> keeps all 3, base 480x832 -> upscale 704x1280, 243 frames
+        ctx_three = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-ref2va-int4.safetensors",
+                prompt="<Picture 1> <Picture 2> <Picture 3> 对话",
+                refs=[
+                    RefImage(name="c1", mime="image/png", data=_png_bytes(), role="character"),
+                    RefImage(name="c2", mime="image/png", data=_png_bytes(), role="character"),
+                    RefImage(name="c3", mime="image/png", data=_png_bytes(), role="character"),
+                ],
+                params={"duration": "10", "resolution": "720p", "aspect_ratio": "9:16"},
+            ),
+        )
+        await adapter.submit(ctx_three)
+        wf3 = submitted[1]
+        assert wf3["73"]["inputs"]["image"] == "ref_2.png"
+        assert wf3["74"]["inputs"]["image"] == "ref_3.png"
+        assert wf3["75"]["inputs"]["image"] == "ref_4.png"
+        assert wf3["5"]["inputs"] == {"width": 480, "height": 832, "length": 243}
+        assert wf3["9"]["inputs"]["width"] == 704
+        assert wf3["9"]["inputs"]["height"] == 1280
+
+        # Case C: 0 ref images -> prunes all 3 LoadImage nodes cleanly
+        ctx_zero = ProviderContext(
+            client=client,
+            base_url="http://127.0.0.1:8188",
+            api_key="",
+            headers={},
+            modality="video",
+            overrides={"comfyui": copy.deepcopy(COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE)},
+            request=GenRequest(
+                model="minimax-h3-ref2va-int4.safetensors",
+                prompt="纯文生测试",
+                refs=[],
+                params={"duration": "3", "resolution": "720p", "aspect_ratio": "1:1"},
+            ),
+        )
+        await adapter.submit(ctx_zero)
+        wf0 = submitted[2]
+        assert "73" not in wf0 and "74" not in wf0 and "75" not in wf0
+        assert "reference_images.ref_image_0" not in wf0["57"]["inputs"]
+        assert wf0["5"]["inputs"] == {"width": 640, "height": 640, "length": 73}
+        assert wf0["9"]["inputs"]["width"] == 960
+        assert wf0["9"]["inputs"]["height"] == 960
+
+
+def test_tela_h3_i2v_router_rejects_missing_reference():
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/channels/preset",
+            json={
+                "preset_id": "comfyui_local",
+                "keys": [],
+                "model_keys": ["tela_h3_i2v", "tela_h3_t2v", "tela_h3_ref2va_upscale"],
+            },
+        )
+        assert created.status_code == 200, created.text
+        models = {m["upstream_model"] + ":" + m["name"]: m for m in created.json()["models"]}
+        assert len(models) == 3
+        i2v_model = next(m for m in created.json()["models"] if "图生视频" in m["name"])
+        resp = client.post(
+            "/api/generate",
+            json={
+                "model_id": i2v_model["id"],
+                "prompt": "镜头缓慢推进",
+                "params": {"duration": "5", "resolution": "540p"},
+            },
+        )
+        assert resp.status_code == 400 or resp.status_code == 422
+        assert "首帧图" in resp.text or "参考图" in resp.text
+
+
+def test_tela_h3_i2v_worker_runs_with_uploaded_first_frame(monkeypatch):
+    """Regression: JobRunner pre-check must not fail require_reference before _resolve_refs loads bytes."""
+
+    async def noop_tick(self):
+        return None
+
+    monkeypatch.setattr(worker.JobRunner, "_tick", noop_tick)
+    captured_refs: list[int] = []
+
+    async def fake_submit(self, ctx: ProviderContext) -> SubmitResult:
+        captured_refs.append(len(ctx.request.refs))
+        assert len(ctx.request.refs) == 1
+        assert ctx.request.refs[0].role == "first_frame"
+        assert ctx.request.refs[0].data
+        return SubmitResult(
+            outputs=[Output(data=b"\x00\x00\x00\x18ftypmp42", mime="video/mp4", kind="video")]
+        )
+
+    monkeypatch.setattr(ComfyUIAdapter, "submit", fake_submit)
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/channels/preset",
+            json={"preset_id": "comfyui_local", "keys": [], "model_keys": ["tela_h3_i2v"]},
+        )
+        assert created.status_code == 200, created.text
+        i2v_model = created.json()["models"][0]
+
+        up = client.post(
+            "/api/assets/upload",
+            files=[("files", ("first_frame.png", _png_bytes((128, 72)), "image/png"))],
+        )
+        assert up.status_code == 200, up.text
+        asset_id = up.json()["items"][0]["id"]
+
+        gen = client.post(
+            "/api/generate",
+            json={
+                "model_id": i2v_model["id"],
+                "prompt": "雨夜站台镜头缓缓推进",
+                "refs": [{"asset_id": asset_id, "role": "first_frame", "name": "镜头首帧", "variant": "base"}],
+                "params": {"duration": "4", "resolution": "540p"},
+            },
+        )
+        assert gen.status_code == 200, gen.text
+        job_id = gen.json()["job_id"]
+
+    async def run_one():
+        local_runner = worker.JobRunner()
+        local_runner._client = httpx.AsyncClient()
+        try:
+            await local_runner._run(job_id)
+        finally:
+            await local_runner._client.aclose()
+
+    asyncio.run(run_one())
+    assert captured_refs == [1]
+    with db.connect() as conn:
+        job = db.one(conn, "SELECT status, error FROM jobs WHERE id = ?", (job_id,))
+    assert job["status"] == "succeeded", job

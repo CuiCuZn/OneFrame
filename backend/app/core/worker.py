@@ -390,11 +390,19 @@ class JobRunner:
             request.setdefault("modality", job["modality"])
             model = router.load_model(conn, job["model_id"])
 
+        check_refs = [
+            RefImage(
+                name=str(ref.get("name") or "reference"),
+                role=str(ref.get("role") or "reference"),
+            )
+            for ref in (request.get("refs") or [])
+            if isinstance(ref, dict)
+        ]
         req = router.build_request(
             upstream_model=model["upstream_model"],
             prompt=request.get("prompt", ""),
             negative=request.get("negative", ""),
-            refs=[],
+            refs=check_refs,
             count=int(request.get("count", 1)),
             params=request.get("params", {}),
         )
