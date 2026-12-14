@@ -35,6 +35,7 @@ MEDIA_DIR = DATA_DIR / "media"
 UPLOAD_DIR = DATA_DIR / "uploads"
 THUMB_DIR = DATA_DIR / "thumbs"
 EXPORT_DIR = DATA_DIR / "exports"
+PACKS_DIR = DATA_DIR / "packs"
 DB_PATH = Path(os.environ.get("ONEFRAME_DB", DATA_DIR / "oneframe.db"))
 SECRET_KEY_PATH = DATA_DIR / "secret.key"
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
@@ -92,6 +93,6 @@ DEFAULT_SETTINGS = {
 
 
 def ensure_dirs() -> None:
-    for path in (DATA_DIR, MEDIA_DIR, UPLOAD_DIR, THUMB_DIR, EXPORT_DIR):
+    for path in (DATA_DIR, MEDIA_DIR, UPLOAD_DIR, THUMB_DIR, EXPORT_DIR, PACKS_DIR):
         path.mkdir(parents=True, exist_ok=True)
 

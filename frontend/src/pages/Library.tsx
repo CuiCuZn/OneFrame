@@ -2,16 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ChevronRight,
+  Download,
+  ExternalLink,
   FolderInput,
+  GitBranch,
   Heart,
   Images,
   Layers,
   Link2,
   Loader2,
+  PackageCheck,
   RefreshCw,
   RotateCcw,
   Search,
   Shirt,
+  SlidersHorizontal,
   Star,
   Trash2,
   Upload,
@@ -20,8 +25,9 @@ import {
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
 import { usePersistentState } from "../lib/hooks";
-import type { Asset, LibraryFacets, LibraryItem, LibraryTree } from "../lib/types";
+import type { Asset, LibraryFacets, LibraryItem, LibraryPacksData, LibraryTree } from "../lib/types";
 import CostumeExtractModal from "../components/CostumeExtractModal";
+import LibraryPacksModal from "../components/LibraryPacksModal";
 import {
   Badge,
   Button,
@@ -43,6 +49,27 @@ const KIND_LABEL: Record<string, string> = {
 
 const PAGE_SIZE = 48;
 const DIM_PREVIEW = 14;
+
+const UPSTREAM_REPOS: Record<string, { slug: string; url: string; label: string }> = {
+  "anhao/ai-pose-gallery-zh": {
+    slug: "anhao/ai-pose-gallery-zh",
+    url: "https://github.com/anhao/ai-pose-gallery-zh",
+    label: "ai-pose-gallery-zh",
+  },
+  "hongye007/open-pose-costume": {
+    slug: "hongye007/open-pose-costume",
+    url: "https://github.com/hongye007/open-pose-costume",
+    label: "open-pose-costume",
+  },
+};
+
+function getItemUpstream(item: LibraryItem): { slug: string; url: string; label: string } | null {
+  const repo = typeof item.meta?.source_repo === "string" ? item.meta.source_repo : "";
+  if (repo && UPSTREAM_REPOS[repo]) return UPSTREAM_REPOS[repo];
+  if (item.source.startsWith("pose-gallery:")) return UPSTREAM_REPOS["anhao/ai-pose-gallery-zh"];
+  if (item.source.startsWith("open-pose-costume:")) return UPSTREAM_REPOS["hongye007/open-pose-costume"];
+  return null;
+}
 
 function useDebounced<T>(value: T, delay: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -68,6 +95,9 @@ export default function Library({ onUse }: { onUse: () => void }) {
   const [facets, setFacets] = useState<LibraryFacets | null>(null);
   const [loading, setLoading] = useState(true);
   const [importOpen, setImportOpen] = useState(false);
+  const [packsOpen, setPacksOpen] = useState(false);
+  const [packsData, setPacksData] = useState<LibraryPacksData | null>(null);
+  const [packsLoading, setPacksLoading] = useState(false);
   const [detail, setDetail] = useState<LibraryItem | null>(null);
   const [detailVariant, setDetailVariant] = useState<"base" | "depth">("base");
   const [variants, setVariants] = useState<LibraryItem[]>([]);
@@ -81,6 +111,7 @@ export default function Library({ onUse }: { onUse: () => void }) {
 
   const listReq = useRef(0);
   const facetReq = useRef(0);
+  const prevPackTaskRef = useRef<{ id: string; status: string } | null>(null);
 
   const selectedList = useMemo(
     () =>
@@ -150,6 +181,80 @@ export default function Library({ onUse }: { onUse: () => void }) {
   useEffect(() => {
     void loadFacets();
   }, [loadFacets]);
+
+  const loadPacks = useCallback(async (silent = false) => {
+    if (!silent) setPacksLoading(true);
+    try {
+      const data = await api.library.packs();
+      setPacksData(data);
+    } catch {
+      /* optional metadata; ignore transient poll errors */
+    } finally {
+      if (!silent) setPacksLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPacks(true);
+  }, [loadPacks]);
+
+  const packTaskStatus = packsData?.task?.status ?? null;
+  const packTaskId = packsData?.task?.id ?? null;
+
+  useEffect(() => {
+    if (packTaskStatus !== "running") return;
+    const timer = window.setInterval(() => {
+      void loadPacks(true);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [packTaskStatus, loadPacks]);
+
+  useEffect(() => {
+    const prev = prevPackTaskRef.current;
+    if (packTaskId && packTaskStatus) {
+      if (prev && prev.id === packTaskId && prev.status === "running" && packTaskStatus !== "running") {
+        if (packTaskStatus === "succeeded") {
+          toast("预设素材库导入完成", "success");
+          void Promise.all([load(0), loadFacets(), loadPacks(true)]);
+        } else if (packTaskStatus === "failed") {
+          toast(packsData?.task?.error || "预设素材库同步失败", "error");
+        }
+      }
+      prevPackTaskRef.current = { id: packTaskId, status: packTaskStatus };
+    }
+  }, [packTaskId, packTaskStatus, packsData?.task?.error, load, loadFacets, loadPacks, toast]);
+
+  const startPackSync = async (payload: {
+    pack_ids: string[];
+    proxy_url?: string;
+    mirror_prefix?: string;
+    target_dir?: string;
+    update_existing?: boolean;
+  }) => {
+    try {
+      const task = await api.library.syncPacks(payload);
+      prevPackTaskRef.current = { id: task.id, status: task.status };
+      setPacksData((current) => (current ? { ...current, task } : current));
+      setPacksOpen(true);
+      void loadPacks(true);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "启动同步失败", "error");
+    }
+  };
+
+  const presetPacks = packsData?.packs ?? [];
+  const missingPacks = useMemo(
+    () => presetPacks.filter((pack) => pack.status !== "indexed"),
+    [presetPacks],
+  );
+  const allMissingLocal =
+    missingPacks.length > 0 && missingPacks.every((pack) => pack.status === "downloaded");
+  const totalPresetItems = useMemo(
+    () => presetPacks.reduce((sum, pack) => sum + pack.estimated_items, 0),
+    [presetPacks],
+  );
+  const isPackSyncRunning = packTaskStatus === "running";
+  const packSyncPct = Math.round((packsData?.task?.progress ?? 0) * 100);
 
   useEffect(() => {
     if (!detail) {
@@ -339,6 +444,29 @@ export default function Library({ onUse }: { onUse: () => void }) {
           {breadcrumb && <span className="page-toolbar-meta">{breadcrumb}</span>}
         </div>
         <div className="page-toolbar-right">
+          <Button
+            variant={isPackSyncRunning || missingPacks.length > 0 ? "primary" : "soft"}
+            size="sm"
+            icon={
+              isPackSyncRunning ? (
+                <Loader2 size={14} className="spin" />
+              ) : missingPacks.length > 0 ? (
+                <Download size={14} />
+              ) : (
+                <PackageCheck size={14} />
+              )
+            }
+            onClick={() => {
+              setPacksOpen(true);
+              void loadPacks(true);
+            }}
+          >
+            {isPackSyncRunning
+              ? `同步中 ${packSyncPct}%`
+              : missingPacks.length > 0
+                ? "一键导入预设库"
+                : "预设素材库"}
+          </Button>
           <Button variant="soft" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
             导入文件夹
           </Button>
@@ -634,41 +762,148 @@ export default function Library({ onUse }: { onUse: () => void }) {
           </div>
         </div>
       ) : facets ? (
-        <div className="onboard-grid">
-          <div className="onboard-card">
-            <span className="onboard-step">01</span>
-            <h3>索引姿势图库</h3>
-            <p>指向你本地的 ai-pose-gallery-zh 仓库根目录，一次读入姿势、服装与人像三套索引。</p>
-            <Button variant="primary" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
-              选择目录
-            </Button>
-          </div>
-          <div className="onboard-card">
-            <span className="onboard-step">02</span>
-            <h3>收纳自己的素材</h3>
-            <p>任意文件夹都能递归索引，按子目录归类；只生成缩略图，不复制原文件。</p>
-            <Button variant="soft" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
-              导入文件夹
-            </Button>
-          </div>
-          <div className="onboard-card">
-            <span className="onboard-step">03</span>
-            <h3>临时上传几张</h3>
-            <p>拖入或选择图片，立刻作为人物 / 服装 / 姿势 / 风格参考带进创作台。</p>
-            <label className="btn btn-soft btn-sm" style={{ cursor: "pointer" }}>
-              <Upload size={14} />
-              <span>上传参考</span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  void upload(event.target.files);
-                  event.target.value = "";
-                }}
-              />
-            </label>
+        <div className="lib-empty-wrap">
+          {presetPacks.length > 0 && (
+            <div className="lib-preset-hero">
+              <div className="lib-preset-hero-head">
+                <div className="lib-preset-hero-copy">
+                  <div className="lib-preset-hero-badges">
+                    <Badge tone="accent">推荐 · 一键恢复参考库</Badge>
+                    <Badge tone="neutral">共约 {totalPresetItems.toLocaleString()} 项</Badge>
+                  </div>
+                  <h2>一键导入开源预设素材库</h2>
+                  <p>
+                    拉取代码后本地默认不含第三方图库。点击下方按钮即可直连原作者 GitHub
+                    开源仓库拉取至本机 <span className="mono">data/packs/</span>{" "}
+                    并自动建立分类与深度图索引；若本机已有目录会自动复用免下载。
+                  </p>
+                </div>
+                <div className="lib-preset-hero-actions">
+                  {isPackSyncRunning ? (
+                    <Button
+                      variant="primary"
+                      icon={<Loader2 size={14} className="spin" />}
+                      onClick={() => setPacksOpen(true)}
+                    >
+                      查看同步进度（{packSyncPct}%）
+                    </Button>
+                  ) : (
+                    <>
+                      <Button
+                        variant="primary"
+                        icon={<Download size={14} />}
+                        onClick={() => {
+                          if (!allMissingLocal && packsData?.git_available === false) {
+                            setPacksOpen(true);
+                            return;
+                          }
+                          const ids = (missingPacks.length > 0 ? missingPacks : presetPacks).map((p) => p.id);
+                          void startPackSync({ pack_ids: ids });
+                        }}
+                      >
+                        {allMissingLocal
+                          ? "一键索引本地预设库（免下载）"
+                          : `一键导入全部（约 ${totalPresetItems.toLocaleString()} 项）`}
+                      </Button>
+                      <Button
+                        variant="soft"
+                        icon={<SlidersHorizontal size={14} />}
+                        onClick={() => {
+                          setPacksOpen(true);
+                          void loadPacks(true);
+                        }}
+                      >
+                        代理镜像 / 自选素材包
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {isPackSyncRunning && packsData?.task && (
+                <div className="lib-preset-hero-progress">
+                  <div className="lib-preset-hero-progress-row">
+                    <span>{packsData.task.message}</span>
+                    <strong>{packSyncPct}%</strong>
+                  </div>
+                  <div className="task-progress">
+                    <i style={{ width: `${Math.max(2, packSyncPct)}%` }} />
+                  </div>
+                </div>
+              )}
+
+              <div className="lib-preset-sources">
+                {presetPacks.map((pack) => (
+                  <div key={pack.id} className="lib-preset-source-card">
+                    <div className="lib-preset-source-top">
+                      <strong>{pack.name}</strong>
+                      {pack.status === "downloaded" ? (
+                        <Badge tone="accent">已检测到本地目录</Badge>
+                      ) : (
+                        <Badge tone="neutral">约 {pack.estimated_items.toLocaleString()} 项</Badge>
+                      )}
+                    </div>
+                    <div className="lib-preset-source-repo">
+                      <a
+                        className="pack-repo-link"
+                        href={pack.repo_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <GitBranch size={12} />
+                        <span>{pack.repo_slug}</span>
+                        <ExternalLink size={11} />
+                      </a>
+                      <span className="faint">· {pack.author}</span>
+                    </div>
+                    <div className="lib-preset-source-meta">{pack.license_label}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="lib-preset-hero-foot">
+                开源来源说明：素材直连上述开源项目 GitHub 仓库下载至你的本机，OneFrame
+                不内置、不托管、不再分发第三方图片；图片版权归各自原作者所有，仅限个人学习与非商业创作使用。
+              </div>
+            </div>
+          )}
+
+          <div className="onboard-grid">
+            <div className="onboard-card">
+              <span className="onboard-step">01</span>
+              <h3>手动指定已有图库</h3>
+              <p>如果本机其他盘符已有 ai-pose-gallery-zh 或 open-pose-costume 副本，可直接填写路径索引。</p>
+              <Button variant="soft" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
+                选择目录
+              </Button>
+            </div>
+            <div className="onboard-card">
+              <span className="onboard-step">02</span>
+              <h3>收纳自己的素材</h3>
+              <p>任意文件夹都能递归索引，按子目录归类；只生成缩略图，不复制原文件。</p>
+              <Button variant="soft" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
+                导入文件夹
+              </Button>
+            </div>
+            <div className="onboard-card">
+              <span className="onboard-step">03</span>
+              <h3>临时上传几张</h3>
+              <p>拖入或选择图片，立刻作为人物 / 服装 / 姿势 / 风格参考带进创作台。</p>
+              <label className="btn btn-soft btn-sm" style={{ cursor: "pointer" }}>
+                <Upload size={14} />
+                <span>上传参考</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    void upload(event.target.files);
+                    event.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
           </div>
         </div>
       ) : facetsFailed ? (
@@ -685,12 +920,23 @@ export default function Library({ onUse }: { onUse: () => void }) {
         </div>
       )}
 
+      <LibraryPacksModal
+        open={packsOpen}
+        data={packsData}
+        loading={packsLoading}
+        onClose={() => setPacksOpen(false)}
+        onRefresh={async () => {
+          await loadPacks(false);
+        }}
+        onStartSync={startPackSync}
+      />
+
       <ImportModal
         open={importOpen}
         roots={facets?.roots ?? []}
         onClose={() => setImportOpen(false)}
         onImported={async () => {
-          await Promise.all([load(0), loadFacets()]);
+          await Promise.all([load(0), loadFacets(), loadPacks(true)]);
         }}
         onReclassified={async (message) => {
           toast(message, "success");
@@ -771,7 +1017,24 @@ export default function Library({ onUse }: { onUse: () => void }) {
             <div style={{ display: "flex", flexDirection: "column", gap: 10, flex: 1, minWidth: 0 }}>
               <div className="kv">
                 <b>来源</b>
-                <span>{detail.source.split(":")[0]}</span>
+                <span>
+                  {(() => {
+                    const upstream = getItemUpstream(detail);
+                    if (!upstream) return detail.source.split(":")[0];
+                    return (
+                      <a
+                        className="pack-repo-link"
+                        href={upstream.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <GitBranch size={11} />
+                        <span>{upstream.slug}</span>
+                        <ExternalLink size={10} />
+                      </a>
+                    );
+                  })()}
+                </span>
                 <b>编号</b>
                 <span className="mono">{detail.external_id || detail.id.slice(0, 8)}</span>
                 <b>尺寸</b>
@@ -1014,7 +1277,15 @@ function ImportModal({
       </div>
 
       <p className="hint-block">
-        提示：两个参考图库的图片版权归原作者，仓库授权不覆盖再分发。本功能只索引你本机已有的副本，平台不会打包或公开这些图片。
+        开源说明：内置支持的两个参考图库分别源自开源项目{" "}
+        <a href="https://github.com/anhao/ai-pose-gallery-zh" target="_blank" rel="noopener noreferrer">
+          anhao/ai-pose-gallery-zh
+        </a>{" "}
+        与{" "}
+        <a href="https://github.com/hongye007/open-pose-costume" target="_blank" rel="noopener noreferrer">
+          hongye007/open-pose-costume
+        </a>
+        ，其图片版权归原作者所有，仓库授权不覆盖再分发。本功能仅索引你本机已有的副本，平台不会打包或公开这些图片。
       </p>
     </Modal>
   );

@@ -18,6 +18,8 @@ import type {
   JobList,
   LibraryFacets,
   LibraryItem,
+  LibraryPacksData,
+  LibraryPackTask,
   McpInfo,
   Model,
   Modality,
@@ -830,6 +832,18 @@ export const api = {
       return request<LibraryFacets>(`/api/library/facets?${query.toString()}`);
     },
     reclassify: () => request<{ items: number; facets: number }>("/api/library/reclassify", { method: "POST" }),
+    packs: () => request<LibraryPacksData>("/api/library/packs"),
+    syncPacks: (body: {
+      pack_ids: string[];
+      proxy_url?: string;
+      mirror_prefix?: string;
+      target_dir?: string;
+      update_existing?: boolean;
+    }) => request<LibraryPackTask>("/api/library/packs/sync", json(body)),
+    cancelPacks: () =>
+      request<{ ok: boolean; canceled: boolean; task: LibraryPackTask | null }>("/api/library/packs/cancel", {
+        method: "POST",
+      }),
     fromAsset: (assetId: string) =>
       request<{ item: LibraryItem; created: boolean }>(`/api/library/assets/${assetId}`, { method: "POST" }),
     import: (mode: "folder" | "pose_gallery" | "open_pose_costume", path: string, kind: string) =>

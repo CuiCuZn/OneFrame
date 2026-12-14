@@ -11,10 +11,11 @@ from fastapi.responses import FileResponse
 
 from .. import config, db
 from ..core import library
+from ..core import library_packs
 from ..core import storage
 from ..errors import Conflict, NotFound
 from .deps import get_conn
-from .schemas import ImportIn, LibraryPatch
+from .schemas import ImportIn, LibraryPackSyncIn, LibraryPatch
 
 router = APIRouter(prefix="/api/library", tags=["library"])
 
@@ -98,6 +99,27 @@ def facets(
 def reclassify():
     with db.connect() as conn:
         return library.rebuild_taxonomy(conn)
+
+
+@router.get("/packs")
+def list_packs(conn: sqlite3.Connection = Depends(get_conn)):
+    return library_packs.list_packs(conn)
+
+
+@router.post("/packs/sync")
+def sync_packs(data: LibraryPackSyncIn):
+    return library_packs.manager.start(
+        data.pack_ids,
+        proxy_url=data.proxy_url,
+        mirror_prefix=data.mirror_prefix,
+        target_dir=data.target_dir,
+        update_existing=data.update_existing,
+    )
+
+
+@router.post("/packs/cancel")
+def cancel_packs():
+    return library_packs.manager.cancel()
 
 
 @router.get("/random")

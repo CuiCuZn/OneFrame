@@ -15,6 +15,7 @@ from . import config, db
 from .api import assets, auth, canvases, channels, entities, generate, jobs, library, mcp, models, projects, prompts, storyboard, subtitles, system, timelines
 from .core import auth as auth_core
 from .core import library as library_core
+from .core import library_packs
 from .core import worker
 from .errors import AppError
 from .providers import catalog as protocol_catalog
@@ -44,6 +45,7 @@ async def lifespan(app: FastAPI):
     await worker.runner.start()
     log.info("OneFrame ready at http://%s:%s", config.HOST, config.PORT)
     yield
+    library_packs.manager.shutdown()
     await worker.runner.stop()
 
 

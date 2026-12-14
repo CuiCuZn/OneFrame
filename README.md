@@ -99,14 +99,15 @@ Windows 用户也可以直接双击 **`start.bat`**（首次会自动装依赖�
 
 平台**不内置**第三方姿势/服装图片——两个参考图库的图片授权都禁止再分发，OneFrame 只做本地索引。
 
-- **已经下载过** `ai-pose-gallery-zh`：在「设置 → 参考库目录」添加仓库根目录，再到「参考库 → 导入 → 姿势图库仓库」选择它即可。
-- **还没下载**：在项目根目录运行
+- **推荐：页面一键同步**：打开「**参考库**」页面，在空状态卡片或右上角点击 **「一键导入预设库 / 预设素材库」**，可直接从原作者 GitHub 开源仓库（[anhao/ai-pose-gallery-zh](https://github.com/anhao/ai-pose-gallery-zh) 与 [hongye007/open-pose-costume](https://github.com/hongye007/open-pose-costume)）拉取至本机 `data/packs/` 并自动建立分类与深度图索引；若同级目录或已配置目录中存在副本会自动复用免下载，同时支持填写代理或 GitHub 镜像加速地址。
+- **已经下载过** `ai-pose-gallery-zh`：也可在「设置 → 参考库目录」添加仓库根目录，再到「参考库 → 导入文件夹 → 姿势图库仓库」选择它。
+- **命令行方式**（可选）：在项目根目录运行
 
   ```powershell
   powershell -ExecutionPolicy Bypass -File tools\import-pose-gallery.ps1
   ```
 
-  脚本会把仓库浅克隆到 `D:\0Z\ai-pose-gallery-zh`（约 1.1 GB，仅首次），自动加入参考库目录并导入 1439 组姿势 / 1407 套服装 / 1499 张人像。也可以自己 clone 后用界面导入。
+  脚本会把仓库浅克隆到 `D:\0Z\ai-pose-gallery-zh`（约 1.1 GB，仅首次），自动加入参考库目录并导入 1439 组姿势 / 1407 套服装 / 1499 张人像。
 - **补充 `open-pose-costume` 自建扩展（409 条）**：
 
   ```powershell

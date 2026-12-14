@@ -605,6 +605,14 @@ class ImportIn(BaseModel):
     kind: str = "other"
 
 
+class LibraryPackSyncIn(BaseModel):
+    pack_ids: list[str] = Field(min_length=1, max_length=10)
+    proxy_url: str = Field(default="", max_length=500)
+    mirror_prefix: str = Field(default="", max_length=500)
+    target_dir: str = Field(default="", max_length=500)
+    update_existing: bool = False
+
+
 class SettingsIn(BaseModel):
     values: dict[str, str]
 

@@ -57,6 +57,7 @@ def allowed_roots(conn: sqlite3.Connection | None = None) -> list[Path]:
         config.MEDIA_DIR,
         config.UPLOAD_DIR,
         config.THUMB_DIR,
+        config.PACKS_DIR,
         *config.LIBRARY_ROOTS,
     ]
     try:

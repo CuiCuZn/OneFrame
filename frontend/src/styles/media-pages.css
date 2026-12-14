@@ -3041,3 +3041,500 @@
   color: var(--faint);
 }
 
+/* ── preset open-source library packs ─────────────────────── */
+
+.lib-empty-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lib-preset-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--accent-line);
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--panel) 55%);
+  box-shadow: var(--panel-shadow);
+}
+
+.lib-preset-hero-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.lib-preset-hero-copy {
+  flex: 1;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lib-preset-hero-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lib-preset-hero-copy h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.lib-preset-hero-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.lib-preset-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lib-preset-hero-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.lib-preset-hero-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.lib-preset-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lib-preset-source-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.lib-preset-source-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.lib-preset-source-repo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.lib-preset-source-meta {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.lib-preset-hero-foot {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.pack-list {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pack-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease;
+}
+
+.pack-card:hover {
+  border-color: var(--line-strong);
+}
+
+.pack-card.is-selected {
+  border-color: var(--accent-line);
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--accent-ring) inset;
+}
+
+.pack-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pack-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.pack-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+
+.pack-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pack-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pack-card-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+
+.pack-highlights {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pack-pill {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--fill-2);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+}
+
+.pack-pill.is-subtle {
+  color: var(--muted);
+  background: transparent;
+}
+
+.pack-attrib {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel-3);
+  font-size: 11.5px;
+  cursor: default;
+}
+
+.pack-attrib-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pack-attrib-label {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.pack-repo-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-2);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.pack-repo-link:hover {
+  text-decoration: underline;
+}
+
+.pack-attrib-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--text-2);
+}
+
+.pack-attrib-license {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+
+.pack-attrib-path {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ok);
+  word-break: break-all;
+}
+
+.pack-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.pack-task-box {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+}
+
+.pack-task-box.is-running {
+  border-color: var(--accent-line);
+}
+
+.pack-task-box.is-succeeded {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+}
+
+.pack-task-box.is-failed {
+  border-color: var(--err-line);
+  background: var(--err-soft);
+}
+
+.pack-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pack-task-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.pack-icon-ok {
+  color: var(--ok);
+}
+
+.pack-icon-err {
+  color: var(--err);
+}
+
+.pack-icon-muted {
+  color: var(--muted);
+}
+
+.pack-task-log {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--code-bg);
+}
+
+.pack-task-items {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pack-task-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11.5px;
+  flex-wrap: wrap;
+}
+
+.pack-task-item-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pack-task-item-detail {
+  color: var(--muted);
+}
+
+.pack-task-item-detail.is-done {
+  color: var(--ok);
+}
+
+.pack-task-item-detail.is-failed {
+  color: var(--danger-text);
+}
+
+.pack-warn-box {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--warn-line);
+  background: var(--warn-soft);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.pack-warn-box svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+
+.pack-warn-box p {
+  margin: 4px 0 0;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.pack-advanced {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+
+.pack-advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pack-advanced-toggle span {
+  flex: 1;
+  text-align: left;
+}
+
+.pack-advanced-body {
+  padding: 2px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.pack-options-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.pack-checkbox-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.pack-checkbox-row input {
+  accent-color: var(--accent);
+}
+
+.pack-footer-notice {
+  flex: none;
+  margin: 0;
+}
+
+.pack-footer-notice-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.pack-footer-notice p {
+  margin: 0;
+  line-height: 1.65;
+}
+
+.pack-footer-notice a,
+.hint-block a {
+  color: var(--accent-2);
+  text-decoration: none;
+}
+
+.pack-footer-notice a:hover,
+.hint-block a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 720px) {
+  .lib-preset-sources,
+  .pack-options-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+

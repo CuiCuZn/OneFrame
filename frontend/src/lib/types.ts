@@ -305,6 +305,66 @@ export interface LibraryFacets {
   roots: string[];
 }
 
+export interface LibraryPack {
+  id: string;
+  mode: string;
+  name: string;
+  summary: string;
+  repo_slug: string;
+  repo_url: string;
+  author: string;
+  original_credit: string;
+  license_label: string;
+  license_notice: string;
+  estimated_size_mb: number;
+  estimated_items: number;
+  highlights: string[];
+  sparse: boolean;
+  status: "indexed" | "downloaded" | "not_installed";
+  indexed_count: number;
+  local_path: string | null;
+  has_git_dir: boolean;
+}
+
+export interface LibraryPackTaskItem {
+  id: string;
+  name: string;
+  repo_slug: string;
+  status: "pending" | "downloading" | "updating" | "indexing" | "done" | "failed" | "canceled";
+  progress: number;
+  detail: string;
+  local_path: string | null;
+  report: {
+    added?: number;
+    updated?: number;
+    scanned?: number;
+    depth_added?: number;
+    skipped_remote?: number;
+    skipped_missing?: number;
+  } | null;
+  error: string | null;
+}
+
+export interface LibraryPackTask {
+  id: string;
+  status: "running" | "succeeded" | "failed" | "canceled";
+  stage: string;
+  progress: number;
+  message: string;
+  log_line: string;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+  packs: LibraryPackTaskItem[];
+}
+
+export interface LibraryPacksData {
+  git_available: boolean;
+  default_dir: string;
+  packs: LibraryPack[];
+  task: LibraryPackTask | null;
+}
+
 export interface ProtocolDoc {
   id: string;
   label: string;
