@@ -36,7 +36,8 @@ CHANNEL_FIELDS = """
   c.protocol AS protocol,
   c.base_url AS base_url,
   c.headers AS headers,
-  c.enabled AS channel_enabled
+  c.enabled AS channel_enabled,
+  c.max_concurrency AS channel_max_concurrency
 """
 
 
@@ -101,7 +102,7 @@ def load_model(conn: sqlite3.Connection, model_id: str) -> dict[str, Any]:
 
 def needs_key(model: dict[str, Any]) -> bool:
     protocol = model.get("protocol")
-    if protocol == "mock":
+    if protocol in ("mock", "comfyui"):
         return False
     if protocol == "generic":
         raw_overrides = model.get("overrides")
@@ -164,6 +165,10 @@ def check(conn: sqlite3.Connection, model: dict[str, Any], req: GenRequest) -> N
             raise Unsupported("当前模型未开启尾帧能力（last_frame）")
         if "first_frame" in roles and not ({"first_frame", "reference"} & features):
             raise Unsupported("当前模型未开启首帧参考能力（first_frame）")
+    else:
+        comfy_cfg = (model.get("overrides") or {}).get("comfyui")
+        if isinstance(comfy_cfg, dict) and comfy_cfg.get("require_reference"):
+            raise Unsupported("当前模型至少需要上传 1 张首帧图或参考图")
     max_count = int(caps.get("max_count", 1))
     if req.count > max_count:
         raise Unsupported(f"当前模型单次最多生成 {max_count} 张")
@@ -261,7 +266,7 @@ def pick_key(conn: sqlite3.Connection, channel_id: str) -> dict[str, Any] | None
 
 def channel_needs_key(conn: sqlite3.Connection, channel_id: str) -> bool:
     row = db.one(conn, "SELECT protocol FROM channels WHERE id = ?", (channel_id,))
-    if not row or row["protocol"] == "mock":
+    if not row or row["protocol"] in ("mock", "comfyui"):
         return False
     count = db.scalar(
         conn, "SELECT COUNT(*) FROM channel_keys WHERE channel_id = ? AND enabled = 1", (channel_id,)

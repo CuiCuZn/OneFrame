@@ -52,6 +52,7 @@ def serialize_channel(conn: sqlite3.Connection, row: dict, with_keys: bool = Tru
         "headers": db.loads(row["headers"], {}),
         "note": row["note"],
         "enabled": bool(row["enabled"]),
+        "max_concurrency": row.get("max_concurrency"),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "key_count": len(keys),
@@ -90,8 +91,8 @@ def create_channel(data: ChannelIn, conn: sqlite3.Connection = Depends(get_conn)
     channel_id = db.new_id()
     stamp = db.now()
     conn.execute(
-        "INSERT INTO channels(id, name, protocol, base_url, headers, enabled, note, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO channels(id, name, protocol, base_url, headers, enabled, note, max_concurrency, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             channel_id,
             data.name.strip(),
@@ -100,6 +101,7 @@ def create_channel(data: ChannelIn, conn: sqlite3.Connection = Depends(get_conn)
             db.dumps(data.headers),
             int(data.enabled),
             data.note,
+            data.max_concurrency,
             stamp,
             stamp,
         ),
@@ -125,9 +127,14 @@ def create_from_preset(data: PresetChannelIn, conn: sqlite3.Connection = Depends
     headers = {**(preset.get("headers") or {}), **(data.headers or {})}
     stamp = db.now()
     channel_id = db.new_id()
+    max_concurrency = (
+        data.max_concurrency
+        if data.max_concurrency is not None
+        else preset.get("max_concurrency")
+    )
     conn.execute(
-        "INSERT INTO channels(id, name, protocol, base_url, headers, enabled, note, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO channels(id, name, protocol, base_url, headers, enabled, note, max_concurrency, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             channel_id,
             name,
@@ -136,6 +143,7 @@ def create_from_preset(data: PresetChannelIn, conn: sqlite3.Connection = Depends
             db.dumps(headers),
             int(data.enabled),
             data.note or preset.get("summary", ""),
+            max_concurrency,
             stamp,
             stamp,
         ),
@@ -198,7 +206,7 @@ def update_channel(
     if not data.name.strip():
         raise Conflict("渠道名称不能为空")
     conn.execute(
-        "UPDATE channels SET name=?, protocol=?, base_url=?, headers=?, enabled=?, note=?, updated_at=? WHERE id=?",
+        "UPDATE channels SET name=?, protocol=?, base_url=?, headers=?, enabled=?, note=?, max_concurrency=?, updated_at=? WHERE id=?",
         (
             data.name.strip(),
             data.protocol,
@@ -206,6 +214,7 @@ def update_channel(
             db.dumps(data.headers),
             int(data.enabled),
             data.note,
+            data.max_concurrency,
             db.now(),
             channel_id,
         ),
@@ -312,6 +321,91 @@ def reset_key(channel_id: str, key_id: str, conn: sqlite3.Connection = Depends(g
     )
 
 
+async def _probe_comfyui(base: str, headers: dict[str, str], secret: str) -> dict:
+    req_headers = dict(headers)
+    if secret:
+        req_headers.setdefault("Authorization", f"Bearer {secret}")
+    stats_url = f"{base}/system_stats"
+    try:
+        stats_url = await net.validate_url_async(
+            stats_url,
+            allow_private=config.ALLOW_LOCAL_UPSTREAMS,
+            error_cls=Conflict,
+            label="服务地址",
+        )
+    except Conflict as exc:
+        return {"ok": False, "models": [], "message": exc.message}
+
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            resp = await client.get(stats_url, headers=req_headers)
+            if resp.status_code >= 400:
+                text = (resp.text or "")[:200]
+                return {"ok": False, "models": [], "message": f"HTTP {resp.status_code}：{text}"}
+            try:
+                stats = resp.json()
+            except ValueError:
+                return {"ok": False, "models": [], "message": "目标地址返回的不是 ComfyUI JSON 响应"}
+            if not isinstance(stats, dict) or ("system" not in stats and "devices" not in stats):
+                return {"ok": False, "models": [], "message": "目标地址似乎不是原版 ComfyUI 服务（缺少 system_stats 字段）"}
+
+            models: list[str] = []
+            seen: set[str] = set()
+            for node_name, input_field in (
+                ("UNETLoader", "unet_name"),
+                ("UnetLoaderGGUF", "unet_name"),
+                ("CheckpointLoaderSimple", "ckpt_name"),
+            ):
+                try:
+                    info_resp = await client.get(
+                        f"{base}/object_info/{node_name}", headers=req_headers, timeout=8
+                    )
+                    if info_resp.status_code != 200:
+                        continue
+                    info_json = info_resp.json()
+                    node_info = info_json.get(node_name) if isinstance(info_json, dict) else None
+                    required = ((node_info or {}).get("input") or {}).get("required") or {}
+                    field_spec = required.get(input_field)
+                    choices = field_spec[0] if isinstance(field_spec, list) and field_spec else []
+                    if isinstance(choices, list):
+                        for item in choices:
+                            if isinstance(item, str) and item and item not in seen:
+                                seen.add(item)
+                                models.append(item)
+                except Exception:
+                    continue
+    except httpx.HTTPError as exc:
+        return {"ok": False, "models": [], "message": f"连接 ComfyUI 失败：{type(exc).__name__}"}
+
+    system_info = stats.get("system") if isinstance(stats.get("system"), dict) else {}
+    devices = stats.get("devices") if isinstance(stats.get("devices"), list) else []
+    version = str(system_info.get("comfyui_version") or "").strip()
+    parts: list[str] = [f"ComfyUI {version}" if version else "ComfyUI 已连接"]
+    if devices and isinstance(devices[0], dict):
+        dev = devices[0]
+        dev_name = str(dev.get("name") or dev.get("type") or "").split(":")[0].strip()
+        vram_total = dev.get("vram_total")
+        vram_free = dev.get("vram_free")
+        if isinstance(vram_total, (int, float)) and vram_total > 0:
+            total_gb = vram_total / (1024 ** 3)
+            if isinstance(vram_free, (int, float)) and vram_free >= 0:
+                free_gb = vram_free / (1024 ** 3)
+                parts.append(f"{dev_name or 'GPU'}（显存 {free_gb:.1f}/{total_gb:.1f} GB 可用）")
+            else:
+                parts.append(f"{dev_name or 'GPU'}（{total_gb:.1f} GB）")
+        elif dev_name:
+            parts.append(dev_name)
+    if models:
+        parts.append(f"发现 {len(models)} 个本地模型")
+    return {
+        "ok": True,
+        "models": models,
+        "message": " · ".join(parts),
+        "system": system_info,
+        "devices": devices,
+    }
+
+
 async def _probe(row: dict, secret: str) -> dict:
     if row["protocol"] == "mock":
         return {"ok": True, "models": ["mock-image", "mock-video"], "message": "离线演示渠道无需连接"}
@@ -319,6 +413,8 @@ async def _probe(row: dict, secret: str) -> dict:
     if not base:
         return {"ok": False, "models": [], "message": "请先填写服务地址"}
     headers = db.loads(row["headers"], {})
+    if row["protocol"] == "comfyui":
+        return await _probe_comfyui(base, headers, secret)
     if row["protocol"].startswith("gemini"):
         headers["x-goog-api-key"] = secret
         url = f"{base}/models"
@@ -373,7 +469,7 @@ async def test_channel(
         keys = db.rows(conn, "SELECT * FROM channel_keys WHERE channel_id = ? AND enabled = 1", (channel_id,))
         if key_id:
             keys = [key for key in keys if key["id"] == key_id]
-        if not keys and row["protocol"] != "mock":
+        if not keys and row["protocol"] not in ("mock", "comfyui"):
             raise Conflict("该渠道还没有启用中的密钥")
         secret = crypto.decrypt(keys[0]["secret"]) if keys else ""
         chosen_key_id = keys[0]["id"] if keys else None

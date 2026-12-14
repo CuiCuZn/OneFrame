@@ -24,6 +24,7 @@ export interface Channel {
   headers: Record<string, string>;
   note: string;
   enabled: boolean;
+  max_concurrency?: number | null;
   created_at: string;
   updated_at: string;
   key_count: number;
@@ -388,6 +389,7 @@ export interface VendorPreset {
   key_hint: string;
   docs: string;
   needs_key: boolean;
+  max_concurrency?: number | null;
   models: VendorPresetModel[];
 }
 
@@ -526,6 +528,20 @@ export interface AuthStatus {
   user: AuthUser | null;
 }
 
+export interface StoryCharacter {
+  id: string;
+  project_id: string;
+  name: string;
+  appearance: string;
+  voice_preset: string;
+  voice_ref_asset_id: string | null;
+  voice_ref_asset: AssetLineageBrief | null;
+  ref_asset_id: string | null;
+  ref_asset: AssetLineageBrief | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StoryboardShotCandidate extends AssetLineageBrief {
   role: "keyframe" | "video" | "candidate" | "audio" | "last_frame";
 }
@@ -541,6 +557,8 @@ export interface StoryboardShot {
   camera_move: string;
   duration_ms: number;
   prompt: string;
+  video_prompt: string;
+  speaker: string;
   dialogue: string;
   notes: string;
   ref_asset_ids: string[];
@@ -580,6 +598,8 @@ export interface StoryScene {
 export interface StoryboardData {
   project_id: string;
   project_name: string;
+  characters: StoryCharacter[];
+  character_count: number;
   scenes: StoryScene[];
   entities?: ProjectEntity[];
   scene_count: number;

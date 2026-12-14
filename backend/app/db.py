@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS channels (
   headers TEXT NOT NULL DEFAULT '{}',
   enabled INTEGER NOT NULL DEFAULT 1,
   note TEXT NOT NULL DEFAULT '',
+  max_concurrency INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -210,6 +211,19 @@ CREATE TABLE IF NOT EXISTS story_scenes (
 );
 CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no);
 
+CREATE TABLE IF NOT EXISTS story_characters (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  appearance TEXT NOT NULL DEFAULT '',
+  voice_preset TEXT NOT NULL DEFAULT '',
+  voice_ref_asset_id TEXT,
+  ref_asset_id TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at);
+
 CREATE TABLE IF NOT EXISTS storyboard_shots (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -221,6 +235,8 @@ CREATE TABLE IF NOT EXISTS storyboard_shots (
   camera_move TEXT NOT NULL DEFAULT '固定',
   duration_ms INTEGER NOT NULL DEFAULT 4000,
   prompt TEXT NOT NULL DEFAULT '',
+  video_prompt TEXT NOT NULL DEFAULT '',
+  speaker TEXT NOT NULL DEFAULT '',
   dialogue TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   ref_asset_ids TEXT NOT NULL DEFAULT '[]',
@@ -919,18 +935,22 @@ def _migrate_v13(conn: sqlite3.Connection, source: Path | None = None) -> None:
 
 
 def _migrate_v14(conn: sqlite3.Connection, source: Path | None = None) -> None:
-    """v14 adds project_entities (RPS) and shot entity/audio/last_frame columns for D4."""
+    """v14 adds project_entities (RPS), story_characters, and extends storyboard_shots for D4."""
 
     tables = {
         row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    shot_cols = (
-        {row["name"] for row in conn.execute("PRAGMA table_info(storyboard_shots)")}
-        if "storyboard_shots" in tables
-        else set()
-    )
-    needs_upgrade = "project_entities" not in tables or not (
-        {"entity_ids", "audio_asset_id", "last_frame_asset_id"} <= shot_cols
+    shot_cols = set(_table_columns(conn, "storyboard_shots")) if "storyboard_shots" in tables else set()
+    needs_upgrade = (
+        "project_entities" not in tables
+        or "story_characters" not in tables
+        or (
+            "storyboard_shots" in tables
+            and not (
+                {"entity_ids", "audio_asset_id", "last_frame_asset_id", "video_prompt", "speaker"}
+                <= shot_cols
+            )
+        )
     )
     if needs_upgrade:
         _backup_copy(conn, source or config.DB_PATH, ".v13.bak")
@@ -956,6 +976,30 @@ def _migrate_v14(conn: sqlite3.Connection, source: Path | None = None) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS story_characters (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          appearance TEXT NOT NULL DEFAULT '',
+          voice_preset TEXT NOT NULL DEFAULT '',
+          voice_ref_asset_id TEXT,
+          ref_asset_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_unique ON project_entities(project_id, kind, name)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_entities_project ON project_entities(project_id, kind, sort_order, created_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at)"
+    )
     if "storyboard_shots" in tables:
         if "entity_ids" not in shot_cols:
             conn.execute("ALTER TABLE storyboard_shots ADD COLUMN entity_ids TEXT NOT NULL DEFAULT '[]'")
@@ -963,12 +1007,12 @@ def _migrate_v14(conn: sqlite3.Connection, source: Path | None = None) -> None:
             conn.execute("ALTER TABLE storyboard_shots ADD COLUMN audio_asset_id TEXT")
         if "last_frame_asset_id" not in shot_cols:
             conn.execute("ALTER TABLE storyboard_shots ADD COLUMN last_frame_asset_id TEXT")
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_unique ON project_entities(project_id, kind, name)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_entities_project ON project_entities(project_id, kind, sort_order, created_at)"
-    )
+        if "video_prompt" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN video_prompt TEXT NOT NULL DEFAULT ''")
+        if "speaker" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN speaker TEXT NOT NULL DEFAULT ''")
+    if "channels" in tables and "max_concurrency" not in _table_columns(conn, "channels"):
+        conn.execute("ALTER TABLE channels ADD COLUMN max_concurrency INTEGER")
 
 
 def _migrate_v15(conn: sqlite3.Connection, source: Path | None = None) -> None:
@@ -1063,6 +1107,8 @@ def init_db() -> None:
         _migrate_v13(conn)
         _migrate_v14(conn)
         _migrate_v15(conn)
+        if "max_concurrency" not in _table_columns(conn, "channels"):
+            conn.execute("ALTER TABLE channels ADD COLUMN max_concurrency INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
@@ -1078,6 +1124,7 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_expires ON user_sessions(expires_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_scenes_project ON story_scenes(project_id, sort_order, scene_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_story_characters_project ON story_characters(project_id, created_at)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_scene ON storyboard_shots(scene_id, sort_order, shot_no)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shots_project ON storyboard_shots(project_id, sort_order)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_shot_assets_asset ON shot_assets(asset_id)")

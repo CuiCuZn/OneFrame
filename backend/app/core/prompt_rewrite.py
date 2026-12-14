@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from .. import crypto, db
-from . import prompt_enhance
+from . import llm, prompt_enhance
 from .prompt import STYLE_BY_ID
 from .router import pick_key
 
@@ -148,8 +148,21 @@ async def rewrite(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str
     language = "en" if payload.get("language") == "en" else "zh"
     style = STYLE_BY_ID.get(str(payload.get("style") or "none"), STYLE_BY_ID["none"])
     system = SYSTEM_EN if language == "en" else SYSTEM_ZH
+    user_msg = _user_message(payload, language, style)
+    used_model = MODEL
+    custom_llm = llm.is_configured(conn)
     try:
-        raw = await _chat(conn, system, _user_message(payload, language, style))
+        if custom_llm:
+            raw, used_model = await llm.chat(
+                conn,
+                system,
+                user_msg,
+                temperature=0.7,
+                max_tokens=700,
+                timeout=TIMEOUT_SECONDS,
+            )
+        else:
+            raw = await _chat(conn, system, user_msg)
         rewritten = clean_completion(raw)
         if not rewritten:
             raise ValueError("empty completion")
@@ -160,10 +173,15 @@ async def rewrite(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str
         ]
         baseline["fallback_reason"] = _reason(error)
         return baseline
+    note = (
+        f"由 {used_model} 改写，结果可继续手动调整"
+        if custom_llm
+        else "由 GLM 5.3 Flash 改写，结果可继续手动调整"
+    )
     return {
         **baseline,
         "prompt": rewritten,
-        "notes": ["由 GLM 5.3 Flash 改写，结果可继续手动调整"],
+        "notes": [note],
         "source": "llm",
-        "model": MODEL,
+        "model": used_model,
     }

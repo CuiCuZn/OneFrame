@@ -148,6 +148,7 @@ def _is_admin_only_request(method: str, path: str) -> bool:
             path.startswith("/api/channels")
             or path.startswith("/api/models")
             or path == "/api/settings"
+            or path.startswith("/api/settings/")
             or path in ("/api/library/import", "/api/library/reclassify")
         ):
             return True
