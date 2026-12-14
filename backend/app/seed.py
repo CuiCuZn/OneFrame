@@ -117,6 +117,15 @@ def seed_if_empty(conn: sqlite3.Connection) -> None:
             "params": {"duration": [3, 5], "resolution": ["720p"]},
             "price": {"mode": "per_second", "amount": 0.0, "currency": "CNY"},
         },
+        {
+            "name": "演示 · 角色配音 (TTS)",
+            "modality": "audio",
+            "upstream": "mock-tts",
+            "description": "离线合成演示配音 WAV，可直接进入剪辑台 A1 音轨",
+            "caps": {"max_refs": 0, "max_count": 1, "features": ["tts"]},
+            "params": {"voice": ["alloy", "nova", "shimmer", "echo", "onyx", "fable"]},
+            "price": {"mode": "per_1k_chars", "amount": 0.0, "currency": "CNY"},
+        },
     ]
     for demo in demos:
         conn.execute(
@@ -137,6 +146,38 @@ def seed_if_empty(conn: sqlite3.Connection) -> None:
                 stamp,
             ),
         )
+
+
+def seed_mock_tts(conn: sqlite3.Connection) -> None:
+    """Ensure existing offline mock channel also has a demo TTS model (idempotent)."""
+
+    mock_channel = db.one(conn, "SELECT id FROM channels WHERE protocol = 'mock' ORDER BY created_at LIMIT 1")
+    if not mock_channel:
+        return
+    existing = db.one(
+        conn,
+        "SELECT id FROM models WHERE channel_id = ? AND modality = 'audio' LIMIT 1",
+        (mock_channel["id"],),
+    )
+    if existing:
+        return
+    stamp = db.now()
+    conn.execute(
+        "INSERT INTO models(id, name, modality, channel_id, upstream_model, description, enabled, "
+        "caps, params, price, overrides, created_at, updated_at) "
+        "VALUES (?, ?, 'audio', ?, 'mock-tts', ?, 1, ?, ?, ?, '{}', ?, ?)",
+        (
+            db.new_id(),
+            "演示 · 角色配音 (TTS)",
+            mock_channel["id"],
+            "离线合成演示配音 WAV，可直接进入剪辑台 A1 音轨",
+            db.dumps({"max_refs": 0, "max_count": 1, "features": ["tts"]}),
+            db.dumps({"voice": ["alloy", "nova", "shimmer", "echo", "onyx", "fable"]}),
+            db.dumps({"mode": "per_1k_chars", "amount": 0.0, "currency": "CNY"}),
+            stamp,
+            stamp,
+        ),
+    )
 
 
 def _find_pollinations_channel(conn: sqlite3.Connection) -> dict | None:

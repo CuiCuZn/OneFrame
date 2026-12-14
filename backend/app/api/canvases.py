@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 
 from .. import config, db
-from ..core import lineage, router as routing, storage, storyboard as sb
+from ..core import lineage, prompt as prompt_engine, router as routing, storage, storyboard as sb
 from ..errors import Conflict, NotFound
 from ..providers import RefImage
 from . import storyboard as storyboard_api
@@ -250,34 +250,55 @@ def run_canvas_node(
 
     # Aggregate upstream prompts and image asset references
     prompt_parts: list[str] = []
-    candidate_ref_ids: list[str] = []
+    candidate_refs: list[tuple[str, str, str]] = []  # (asset_id, name, role)
     for up in upstream:
         udata = up.get("data") or {}
         utype = up.get("type")
+        utitle = str(up.get("title") or "").strip()
         if utype in ("prompt", "note"):
             text = str(udata.get("text") or "").strip()
             if text:
                 prompt_parts.append(text)
         elif utype == "asset" and udata.get("asset_id"):
-            candidate_ref_ids.append(str(udata["asset_id"]))
+            role = str(udata.get("ref_role") or ("first_frame" if modality == "video" else "reference"))
+            candidate_refs.append((str(udata["asset_id"]), utitle or "画布参考", role))
         elif utype == "generate" and udata.get("output_asset_id"):
-            candidate_ref_ids.append(str(udata["output_asset_id"]))
+            role = "first_frame" if modality == "video" else "reference"
+            candidate_refs.append((str(udata["output_asset_id"]), utitle or "上游生成", role))
 
     own_prompt = str(ndata.get("prompt") or "").strip()
     if own_prompt:
         prompt_parts.append(own_prompt)
+    camera_preset_id = (data.camera_preset or ndata.get("camera_preset") or "").strip()
+    cam_preset = prompt_engine.CAMERA_PRESET_BY_ID.get(camera_preset_id)
+    if cam_preset:
+        prompt_parts.append(f"运镜：{cam_preset['zh']}")
     prompt_text = "；".join(prompt_parts).strip()
     if not prompt_text:
         raise Conflict("节点提示词为空，请填写提示词或连接上游提示词节点")
 
     max_refs = int(model.get("caps", {}).get("max_refs", 0) or 0)
     refs_payload: list[dict[str, Any]] = []
-    for aid in dict.fromkeys(candidate_ref_ids):
-        if len(refs_payload) >= max_refs:
-            break
+    seen_aids: set[str] = set()
+    for aid, rname, rrole in candidate_refs:
+        if aid in seen_aids or len(refs_payload) >= max_refs:
+            continue
         arow = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (aid,))
         if arow and arow["kind"] == "image":
-            refs_payload.append({"asset_id": arow["id"], "role": "reference", "name": "画布上游参考", "variant": "base"})
+            seen_aids.add(aid)
+            final_role = rrole
+            if final_role == "first_frame" and modality == "video" and len(refs_payload) > 0:
+                final_role = "reference"
+            refs_payload.append({"asset_id": arow["id"], "role": final_role, "name": rname, "variant": "base"})
+
+    if refs_payload:
+        resolved = prompt_engine.resolve_at_refs(
+            prompt_text,
+            refs_payload,
+            first_frame_mode=(modality == "video" and any(r["role"] == "first_frame" for r in refs_payload)),
+        )
+        prompt_text = resolved["prompt"]
+        refs_payload = resolved["refs"]
 
     aspect = (data.aspect_ratio or ndata.get("aspect_ratio") or "16:9").strip()
     resolution = (data.resolution or ndata.get("resolution") or "1K").strip()
@@ -353,6 +374,104 @@ def run_canvas_node(
         "ref_count": len(refs_payload),
         "estimate": estimate,
         "target": target.public(),
+    }
+
+
+@router.post("/{project_id}/canvases/{canvas_id}/nodes/{node_id}/extract-last-frame")
+def extract_node_last_frame(
+    project_id: str,
+    canvas_id: str,
+    node_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+):
+    """Extract the tail frame of a video node and append a connected reference node for shot relay."""
+
+    _project_or_404(conn, project_id)
+    canvas = _canvas_or_404(conn, project_id, canvas_id)
+    nodes = db.loads(canvas.get("nodes"), [])
+    edges = db.loads(canvas.get("edges"), [])
+    target = next((n for n in nodes if isinstance(n, dict) and n.get("id") == node_id), None)
+    if not target:
+        raise NotFound("画布节点不存在")
+
+    ndata = target.get("data") or {}
+    video_asset_id = str(ndata.get("output_asset_id") or ndata.get("asset_id") or "").strip()
+    if not video_asset_id:
+        raise Conflict("该节点尚未产出或绑定视频")
+    video_row = db.one(conn, "SELECT * FROM assets WHERE id = ?", (video_asset_id,))
+    if not video_row or video_row["kind"] != "video":
+        raise Conflict("只有视频结果支持提取尾帧接力")
+    src_path = storage.resolve_media(video_row["path"])
+    if not src_path:
+        raise NotFound("源视频文件已丢失")
+
+    duration_ms = int(video_row.get("duration_ms") or 0)
+    if not duration_ms:
+        duration_ms = int(storage.probe_video(src_path).get("duration_ms") or 0)
+    at_ms = max(0, duration_ms - 120) if duration_ms > 150 else 0
+
+    try:
+        frame_bytes = storage.extract_frame(src_path, at_ms)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+
+    record = storage.save_output(frame_bytes, "image", "image/jpeg")
+    frame_asset_id = db.new_id()
+    stamp = db.now()
+    root_id = video_row.get("root_id") or video_row["id"]
+    conn.execute(
+        """
+        INSERT INTO assets
+          (id, kind, path, thumb_path, width, height, bytes, job_id, prompt, model_id, model_name,
+           params, origin, meta, parent_id, root_id, tool, version, project_id, folder_id, created_at)
+        VALUES (?, 'image', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'frame', ?, ?, ?, 'canvas_last_frame', 1, ?, ?, ?)
+        """,
+        (
+            frame_asset_id,
+            record["path"],
+            record.get("thumb_path"),
+            record.get("width"),
+            record.get("height"),
+            record.get("bytes"),
+            video_row.get("job_id"),
+            f"尾帧接力 · {target.get('title') or video_row.get('prompt') or ''}".strip()[:300],
+            video_row.get("model_id"),
+            video_row.get("model_name") or "",
+            video_row.get("params") or "{}",
+            db.dumps({"source_asset_id": video_row["id"], "at_ms": at_ms, "canvas_id": canvas_id}),
+            video_row["id"],
+            root_id,
+            project_id,
+            video_row.get("folder_id"),
+            stamp,
+        ),
+    )
+
+    new_node_id = f"n_asset_{db.new_id()[:8]}"
+    new_node = {
+        "id": new_node_id,
+        "type": "asset",
+        "title": f"{target.get('title') or '视频'} · 尾帧",
+        "x": int(target.get("x") or 0) + 290,
+        "y": int(target.get("y") or 0),
+        "data": {"asset_id": frame_asset_id, "ref_role": "first_frame"},
+    }
+    new_edge = {
+        "id": f"e_{db.new_id()[:8]}",
+        "source": node_id,
+        "target": new_node_id,
+    }
+    nodes.append(new_node)
+    edges.append(new_edge)
+    conn.execute(
+        "UPDATE canvases SET nodes = ?, edges = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+        (db.dumps(nodes), db.dumps(edges), stamp, canvas_id, project_id),
+    )
+    conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
+    return {
+        "asset": lineage.asset_brief(db.one(conn, "SELECT * FROM assets WHERE id = ?", (frame_asset_id,))),
+        "node": new_node,
+        "canvas": _serialize_canvas(conn, _canvas_or_404(conn, project_id, canvas_id), detail=True),
     }
 
 

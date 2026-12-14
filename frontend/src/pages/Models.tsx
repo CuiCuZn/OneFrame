@@ -6,12 +6,16 @@ import {
   Clapperboard,
   FlaskConical,
   Gem,
+  Headphones,
   KeyRound,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { api, ApiError, type ModelPayload } from "../lib/api";
@@ -26,13 +30,62 @@ import {
   Field,
   IconButton,
   Modal,
-  PageHead,
+  Segmented,
   Toggle,
 } from "../components/ui";
+
+const ALL_MODELS_KEY = "__all__";
+
+function protocolShort(protocol: string, fallback: string): string {
+  switch (protocol) {
+    case "openai_image":
+      return "OpenAI 图像";
+    case "openai_video":
+      return "OpenAI 视频";
+    case "openai_tts":
+      return "OpenAI 语音";
+    case "gemini_image":
+      return "Gemini 图像";
+    case "gemini_video":
+      return "Gemini 视频";
+    case "generic":
+      return "自定义 JSON";
+    case "mock":
+      return "离线演示";
+    default:
+      return fallback || protocol;
+  }
+}
+
+function modalityForProtocol(protocol?: string): Modality {
+  if (!protocol) return "image";
+  if (protocol.includes("video")) return "video";
+  if (protocol.includes("tts") || protocol.includes("audio")) return "audio";
+  return "image";
+}
+
+function channelHealth(channel: Channel): "ok" | "warn" | "error" | "off" {
+  if (!channel.enabled) return "off";
+  if (channel.protocol === "mock") return "ok";
+  if (channel.keys.length === 0) return "warn";
+  const enabledKeys = channel.keys.filter((key) => key.enabled);
+  if (enabledKeys.length === 0) return "warn";
+  if (enabledKeys.every((key) => key.status === "error")) return "error";
+  return "ok";
+}
+
+function priceUnit(mode: Model["price"]["mode"]): string {
+  if (mode === "unconfigured") return "";
+  if (mode === "per_second") return "/ 秒";
+  if (mode === "per_1k_chars") return "/ 千字";
+  if (mode === "per_request") return "/ 次";
+  return "/ 张";
+}
 
 const ICONS: Record<string, typeof Sparkles> = {
   openai_image: Sparkles,
   openai_video: Clapperboard,
+  openai_tts: Headphones,
   gemini_image: Gem,
   gemini_video: Gem,
   generic: Braces,
@@ -42,10 +95,12 @@ const ICONS: Record<string, typeof Sparkles> = {
 const FEATURES = [
   { id: "reference", label: "参考图" },
   { id: "first_frame", label: "首帧" },
+  { id: "last_frame", label: "尾帧" },
   { id: "seed", label: "随机种子" },
   { id: "negative", label: "反向提示词" },
   { id: "img2img", label: "图生图" },
   { id: "inpaint", label: "局部重绘" },
+  { id: "tts", label: "语音合成" },
 ];
 
 const EMPTY_MODEL: ModelPayload = {
@@ -65,8 +120,19 @@ export default function Models() {
   const { catalog, models, channels, refreshModels, refreshChannels, toast } = useStore();
   const [presetOpen, setPresetOpen] = useState(false);
   const [channelModal, setChannelModal] = useState<{ open: boolean; channel?: Channel }>({ open: false });
-  const [modelModal, setModelModal] = useState<{ open: boolean; model?: Model }>({ open: false });
+  const [modelModal, setModelModal] = useState<{ open: boolean; model?: Model; defaultChannelId?: string }>({
+    open: false,
+  });
   const [keyChannelId, setKeyChannelId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [railQuery, setRailQuery] = useState("");
+  const [railStatus, setRailStatus] = useState<"all" | "enabled" | "disabled">("all");
+  const [modelQuery, setModelQuery] = useState("");
+  const [modalityFilter, setModalityFilter] = useState<"all" | Modality>("all");
+  const [availFilter, setAvailFilter] = useState<"all" | "available" | "unavailable">("all");
+  const [groupByChannel, setGroupByChannel] = useState<"flat" | "channel">("flat");
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
   const keyChannel = useMemo(
     () => (keyChannelId ? channels.find((item) => item.id === keyChannelId) ?? null : null),
     [channels, keyChannelId],
@@ -74,6 +140,96 @@ export default function Models() {
   const [busy, setBusy] = useState("");
   const protocols = catalog?.protocols ?? [];
   const presets = catalog?.presets ?? [];
+
+  useEffect(() => {
+    if (selectedId === ALL_MODELS_KEY) return;
+    if (selectedId && channels.some((item) => item.id === selectedId)) return;
+    const first = channels.find((item) => item.protocol !== "mock") ?? channels[0];
+    setSelectedId(first ? first.id : ALL_MODELS_KEY);
+  }, [channels, selectedId]);
+
+  const modelsByChannel = useMemo(() => {
+    const map = new Map<string, Model[]>();
+    for (const model of models) {
+      const list = map.get(model.channel_id) ?? [];
+      list.push(model);
+      map.set(model.channel_id, list);
+    }
+    return map;
+  }, [models]);
+
+  const filteredChannels = useMemo(() => {
+    const q = railQuery.trim().toLowerCase();
+    return channels.filter((channel) => {
+      if (railStatus === "enabled" && !channel.enabled) return false;
+      if (railStatus === "disabled" && channel.enabled) return false;
+      if (!q) return true;
+      const chModels = modelsByChannel.get(channel.id) ?? [];
+      return (
+        channel.name.toLowerCase().includes(q) ||
+        channel.protocol_label.toLowerCase().includes(q) ||
+        channel.base_url.toLowerCase().includes(q) ||
+        chModels.some(
+          (model) =>
+            model.name.toLowerCase().includes(q) ||
+            model.upstream_model.toLowerCase().includes(q),
+        )
+      );
+    });
+  }, [channels, modelsByChannel, railQuery, railStatus]);
+
+  const selectedChannel = useMemo(
+    () => (selectedId && selectedId !== ALL_MODELS_KEY ? channels.find((item) => item.id === selectedId) ?? null : null),
+    [channels, selectedId],
+  );
+
+  const selectedChannelModels = useMemo(() => {
+    if (!selectedChannel) return [];
+    const list = modelsByChannel.get(selectedChannel.id) ?? [];
+    const q = modelQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (model) =>
+        model.name.toLowerCase().includes(q) ||
+        model.upstream_model.toLowerCase().includes(q) ||
+        model.description.toLowerCase().includes(q),
+    );
+  }, [selectedChannel, modelsByChannel, modelQuery]);
+
+  const filteredAllModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    return models.filter((model) => {
+      if (modalityFilter !== "all" && model.modality !== modalityFilter) return false;
+      if (availFilter === "available" && !model.available) return false;
+      if (availFilter === "unavailable" && model.available) return false;
+      if (!q) return true;
+      return (
+        model.name.toLowerCase().includes(q) ||
+        model.upstream_model.toLowerCase().includes(q) ||
+        model.channel_name.toLowerCase().includes(q) ||
+        model.description.toLowerCase().includes(q)
+      );
+    });
+  }, [models, modelQuery, modalityFilter, availFilter]);
+
+  const groupedOverview = useMemo(() => {
+    const groups: { channelId: string; channelName: string; items: Model[] }[] = [];
+    const index = new Map<string, { channelId: string; channelName: string; items: Model[] }>();
+    for (const model of filteredAllModels) {
+      const key = model.channel_id || "__unbound__";
+      let group = index.get(key);
+      if (!group) {
+        group = { channelId: model.channel_id, channelName: model.channel_name || "未绑定渠道", items: [] };
+        index.set(key, group);
+        groups.push(group);
+      }
+      group.items.push(model);
+    }
+    return groups;
+  }, [filteredAllModels]);
+
+  const availableCount = useMemo(() => models.filter((model) => model.available).length, [models]);
+  const enabledChannelsCount = useMemo(() => channels.filter((item) => item.enabled).length, [channels]);
 
   const testChannel = async (channel: Channel) => {
     setBusy(channel.id);
@@ -88,11 +244,56 @@ export default function Models() {
     }
   };
 
+  const toggleChannelEnabled = async (channel: Channel, nextEnabled: boolean) => {
+    setTogglingId(`ch:${channel.id}`);
+    try {
+      await api.channels.update(channel.id, {
+        name: channel.name,
+        protocol: channel.protocol,
+        base_url: channel.base_url,
+        headers: channel.headers ?? {},
+        note: channel.note,
+        enabled: nextEnabled,
+      });
+      await Promise.all([refreshChannels(), refreshModels()]);
+      toast(nextEnabled ? `已启用渠道「${channel.name}」` : `已停用渠道「${channel.name}」`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "切换状态失败", "error");
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const toggleModelEnabled = async (model: Model, nextEnabled: boolean) => {
+    setTogglingId(`m:${model.id}`);
+    try {
+      await api.models.update(model.id, {
+        name: model.name,
+        modality: model.modality,
+        channel_id: model.channel_id,
+        upstream_model: model.upstream_model,
+        description: model.description,
+        enabled: nextEnabled,
+        caps: model.caps,
+        params: model.params,
+        price: model.price,
+        overrides: model.overrides ?? {},
+      });
+      await Promise.all([refreshModels(), refreshChannels()]);
+      toast(nextEnabled ? `已启用「${model.name}」` : `已停用「${model.name}」`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "切换状态失败", "error");
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   const removeChannel = async (channel: Channel) => {
     if (!window.confirm(`删除「${channel.name}」？其下 ${channel.models_count} 个模型也会一起删除。`)) return;
     try {
       await api.channels.remove(channel.id);
       await Promise.all([refreshChannels(), refreshModels()]);
+      if (selectedId === channel.id) setSelectedId("");
       toast("渠道已删除", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "删除失败", "error");
@@ -103,7 +304,7 @@ export default function Models() {
     if (!window.confirm(`删除模型「${model.name}」？`)) return;
     try {
       await api.models.remove(model.id);
-      await refreshModels();
+      await Promise.all([refreshModels(), refreshChannels()]);
       toast("模型已删除", "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "删除失败", "error");
@@ -112,32 +313,106 @@ export default function Models() {
 
   const realChannels = channels.filter((channel) => channel.protocol !== "mock");
 
+  const renderModelRow = (model: Model, showChannelPill: boolean) => {
+    const busyToggle = togglingId === `m:${model.id}`;
+    return (
+      <div className={`model-row-v2 ${!model.enabled ? "is-disabled" : ""}`} key={model.id}>
+        <div className="model-row-main">
+          <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+            <strong>{model.name}</strong>
+            <Badge tone={model.modality === "video" ? "accent" : model.modality === "audio" ? "ok" : "neutral"}>
+              {model.modality === "video" ? "视频" : model.modality === "audio" ? "配音" : "图像"}
+            </Badge>
+            {showChannelPill && model.channel_name && (
+              <button
+                type="button"
+                className="model-channel-pill"
+                onClick={() => {
+                  if (model.channel_id) {
+                    setSelectedId(model.channel_id);
+                    setModelQuery("");
+                  }
+                }}
+                title={`切换到渠道「${model.channel_name}」`}
+              >
+                {model.channel_name}
+              </button>
+            )}
+            {!model.available && (
+              <Badge tone={model.enabled ? "error" : "warn"}>{model.reason || "不可用"}</Badge>
+            )}
+          </div>
+          <em>
+            {model.upstream_model || "未填上游模型"}
+            {model.description ? ` · ${model.description}` : ""}
+            {` · ${model.caps.max_refs} 参考 / 最多 ${model.caps.max_count}`}
+          </em>
+        </div>
+
+        <div className="model-row-price">
+          <b>
+            {model.price.mode === "unconfigured"
+              ? "未定价"
+              : model.price.amount
+                ? money(model.price.amount, model.price.currency)
+                : "免费"}
+          </b>
+          {priceUnit(model.price.mode) && <span>{priceUnit(model.price.mode)}</span>}
+        </div>
+
+        <div className="model-row-actions">
+          <span style={{ opacity: busyToggle ? 0.5 : 1 }}>
+            <Toggle
+              checked={model.enabled}
+              onChange={(checked) => {
+                if (!busyToggle) void toggleModelEnabled(model, checked);
+              }}
+              label={model.enabled ? "停用模型" : "启用模型"}
+            />
+          </span>
+          <IconButton label="编辑模型" onClick={() => setModelModal({ open: true, model })}>
+            <Pencil size={15} />
+          </IconButton>
+          <IconButton label="删除模型" onClick={() => void removeModel(model)}>
+            <Trash2 size={15} />
+          </IconButton>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <>
-      <PageHead
-        eyebrow="Providers"
-        title="模型与密钥"
-        description="每个「厂商 × 模型」都是独立入口：A 厂的 a 模型与 C 厂的 a 模型互不相干，失败不会互相兜底。"
-        actions={
-          <>
-            <Button variant="ghost" icon={<Plus size={15} />} onClick={() => setModelModal({ open: true })}>
-              添加模型
-            </Button>
-            <Button variant="soft" onClick={() => setChannelModal({ open: true })}>
-              自定义渠道
-            </Button>
-            <Button variant="primary" icon={<Zap size={15} />} onClick={() => setPresetOpen(true)}>
-              一键接入厂商
-            </Button>
-          </>
-        }
-      />
-
-      <div className="section-bar" style={{ marginBottom: 12 }}>
-        <h2>
-          服务渠道 <span className="count">{channels.length}</span>
-        </h2>
-        <span className="panel-hint">一个渠道 = 一个地址 + 一组密钥</span>
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          <span className="page-toolbar-stat">
+            渠道 <b>{enabledChannelsCount}/{channels.length}</b> 启用
+          </span>
+          <span className="page-toolbar-stat">
+            模型 <b>{availableCount}/{models.length}</b> 可用
+          </span>
+        </div>
+        <div className="page-toolbar-right">
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<Plus size={14} />}
+            onClick={() =>
+              setModelModal({
+                open: true,
+                defaultChannelId: selectedChannel?.id,
+              })
+            }
+          >
+            添加模型
+          </Button>
+          <Button variant="soft" size="sm" onClick={() => setChannelModal({ open: true })}>
+            自定义渠道
+          </Button>
+          <Button variant="primary" size="sm" icon={<Zap size={14} />} onClick={() => setPresetOpen(true)}>
+            一键接入厂商
+          </Button>
+        </div>
       </div>
 
       {channels.length === 0 ? (
@@ -154,160 +429,427 @@ export default function Models() {
           />
         </div>
       ) : (
-        <div className="channel-grid">
-          {channels.map((channel) => {
-            const Icon = ICONS[channel.protocol] ?? Boxes;
-            return (
-              <article className="channel-card" key={channel.id}>
-                <div className="channel-top">
-                  <span className="channel-icon">
-                    <Icon size={18} />
-                  </span>
-                  <div className="channel-name">
-                    <strong>{channel.name}</strong>
-                    <em>{channel.protocol_label}</em>
-                  </div>
-                  {channel.enabled ? <Badge tone="ok" dot>启用</Badge> : <Badge tone="warn">停用</Badge>}
-                  <IconButton label="编辑渠道" onClick={() => setChannelModal({ open: true, channel })}>
-                    <Pencil size={15} />
-                  </IconButton>
-                </div>
-
-                {channel.base_url ? <div className="channel-url">{channel.base_url}</div> : null}
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {channel.keys.length === 0 && channel.protocol !== "mock" && (
-                    <div className="key-row" style={{ color: "var(--warn)" }}>
-                      <AlertTriangle size={14} /> 还没有密钥，生成会失败
-                    </div>
-                  )}
-                  {channel.keys.map((key) => (
-                    <div className="key-row" key={key.id}>
-                      <span
-                        className={`key-dot ${key.status === "ok" ? "ok" : key.status === "error" ? "error" : ""}`}
-                      />
-                      <span className="key-label">{key.label}</span>
-                      <span className="key-mask">{key.masked}</span>
-                      <span className="faint" style={{ fontSize: 10 }}>
-                        {key.ok_count > 0 ? `${key.ok_count} 次成功` : key.status === "error" ? "异常" : "未测试"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="channel-foot">
-                  <span className="panel-hint">{channel.models_count} 个模型</span>
-                  <span className="spacer" />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<RefreshCw size={13} />}
-                    loading={busy === channel.id}
-                    onClick={() => void testChannel(channel)}
+        <div className="models-workbench">
+          <aside className="models-rail">
+            <div className="models-rail-head">
+              <div className="ch-rail-search">
+                <Search size={13} />
+                <input
+                  className="input"
+                  value={railQuery}
+                  onChange={(event) => setRailQuery(event.target.value)}
+                  placeholder="搜索渠道或模型…"
+                />
+                {railQuery && (
+                  <button
+                    type="button"
+                    className="ch-rail-search-clear"
+                    onClick={() => setRailQuery("")}
+                    aria-label="清空搜索"
                   >
-                    测试
-                  </Button>
-                  {channel.protocol !== "mock" && (
-                    <Button size="sm" variant="ghost" icon={<KeyRound size={13} />} onClick={() => setKeyChannelId(channel.id)}>
-                      密钥
-                    </Button>
-                  )}
-                  <IconButton label="删除渠道" onClick={() => void removeChannel(channel)}>
-                    <Trash2 size={15} />
-                  </IconButton>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      {realChannels.length === 0 && channels.length > 0 && (
-        <div className="banner" style={{ marginTop: 16 }}>
-          <Sparkles size={18} style={{ color: "var(--accent)" }} />
-          <div>
-            <strong>目前只有离线演示渠道</strong>
-            <p>接入真实供应商后，每个「厂商 × 模型」都会单独出现在创作台的下拉里。</p>
-          </div>
-          <Button size="sm" variant="primary" onClick={() => setPresetOpen(true)}>
-            一键接入
-          </Button>
-        </div>
-      )}
-
-      <div className="section-bar" style={{ margin: "28px 0 12px" }}>
-        <h2>
-          创作模型 <span className="count">{models.length}</span>
-        </h2>
-        <span className="panel-hint">下拉里会出现 {models.length} 个独立选项，失败即失败</span>
-      </div>
-
-      {models.length === 0 ? (
-        <div className="panel">
-          <EmptyState
-            icon={<Boxes size={20} />}
-            title="还没有可用模型"
-            description="先接入服务渠道，再为每个厂商的每个模型建一条记录；它们会分别出现在创作台。"
-            action={
-              <Button variant="primary" onClick={() => setModelModal({ open: true })} icon={<Plus size={15} />}>
-                添加模型
-              </Button>
-            }
-          />
-        </div>
-      ) : (
-        <div className="model-table">
-          {models.map((model) => (
-            <div className="model-row" key={model.id}>
-              <div className="model-row-main">
-                <div className="row" style={{ flexWrap: "wrap" }}>
-                  <strong>{model.name}</strong>
-                  <Badge tone={model.modality === "video" ? "accent" : "neutral"}>
-                    {model.modality === "video" ? "视频" : "图像"}
-                  </Badge>
-                  {model.available ? (
-                    <Badge tone="ok" dot>
-                      可用
-                    </Badge>
-                  ) : (
-                    <Badge tone="error">{model.reason || "不可用"}</Badge>
-                  )}
-                </div>
-                <em>
-                  {model.channel_name || "未绑定渠道"} · {model.upstream_model || "未填上游模型"}
-                </em>
+                    <X size={12} />
+                  </button>
+                )}
               </div>
-              <div className="price-tag">
-                <b>
-                  {model.price.mode === "unconfigured"
-                    ? "未定价"
-                    : model.price.amount
-                      ? money(model.price.amount, model.price.currency)
-                      : "免费"}
-                </b>
-                <div className="faint">
-                  {model.price.mode === "unconfigured"
-                    ? ""
-                    : model.price.mode === "per_second"
-                      ? "每秒"
-                      : model.price.mode === "per_request"
-                        ? "每次"
-                        : "每张"}
-                </div>
-              </div>
-              <div className="faint" style={{ fontSize: 11 }}>
-                {model.caps.max_refs} 参考 · 最多 {model.caps.max_count}
-              </div>
-              <div className="row">
-                <IconButton label="编辑模型" onClick={() => setModelModal({ open: true, model })}>
-                  <Pencil size={15} />
-                </IconButton>
-                <IconButton label="删除模型" onClick={() => void removeModel(model)}>
-                  <Trash2 size={15} />
-                </IconButton>
+              <div className="ch-rail-filters">
+                {(
+                  [
+                    ["all", `全部 ${channels.length}`],
+                    ["enabled", `启用 ${enabledChannelsCount}`],
+                    ["disabled", `停用 ${channels.length - enabledChannelsCount}`],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={`ch-rail-filter-pill ${railStatus === value ? "is-active" : ""}`}
+                    onClick={() => setRailStatus(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
-          ))}
+
+            <div className="models-rail-scroll">
+              <button
+                type="button"
+                className={`ch-rail-item ch-rail-item-overview ${selectedId === ALL_MODELS_KEY ? "is-active" : ""}`}
+                onClick={() => {
+                  setSelectedId(ALL_MODELS_KEY);
+                  setModelQuery("");
+                }}
+              >
+                <span className="ch-rail-icon">
+                  <Layers size={14} />
+                </span>
+                <span className="ch-rail-text">
+                  <strong>全部模型</strong>
+                  <em>跨渠道检索与对比</em>
+                </span>
+                <span className="ch-rail-count">{models.length}</span>
+              </button>
+
+              <div className="ch-rail-section-label">
+                <span>服务渠道</span>
+                <span>{filteredChannels.length}</span>
+              </div>
+
+              {filteredChannels.length === 0 ? (
+                <div className="ch-rail-empty">没有匹配的渠道</div>
+              ) : (
+                filteredChannels.map((channel) => {
+                  const Icon = ICONS[channel.protocol] ?? Boxes;
+                  const health = channelHealth(channel);
+                  const active = selectedId === channel.id;
+                  return (
+                    <button
+                      type="button"
+                      key={channel.id}
+                      className={`ch-rail-item ${active ? "is-active" : ""} ${!channel.enabled ? "is-off" : ""}`}
+                      onClick={() => {
+                        setSelectedId(channel.id);
+                        setModelQuery("");
+                      }}
+                    >
+                      <span className="ch-rail-icon">
+                        <Icon size={14} />
+                      </span>
+                      <span className="ch-rail-text">
+                        <strong>{channel.name}</strong>
+                        <em>{protocolShort(channel.protocol, channel.protocol_label)}</em>
+                      </span>
+                      <span className={`ch-rail-dot is-${health}`} title={channel.enabled ? "已启用" : "已停用"} />
+                      <span className="ch-rail-count">{channel.models_count}</span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          <section className="models-detail">
+            {realChannels.length === 0 && (
+              <div className="banner" style={{ marginBottom: 14 }}>
+                <Sparkles size={18} style={{ color: "var(--accent)" }} />
+                <div>
+                  <strong>目前只有离线演示渠道</strong>
+                  <p>接入真实供应商后，每个「厂商 × 模型」都会单独出现在创作台的下拉里。</p>
+                </div>
+                <Button size="sm" variant="primary" onClick={() => setPresetOpen(true)}>
+                  一键接入
+                </Button>
+              </div>
+            )}
+
+            {selectedChannel ? (
+              <>
+                <div className="channel-detail-card">
+                  <div className="channel-detail-head">
+                    <span className="channel-icon">
+                      {(() => {
+                        const Icon = ICONS[selectedChannel.protocol] ?? Boxes;
+                        return <Icon size={19} />;
+                      })()}
+                    </span>
+                    <div className="channel-detail-title">
+                      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                        <h2>{selectedChannel.name}</h2>
+                        <Badge tone="neutral">
+                          {protocolShort(selectedChannel.protocol, selectedChannel.protocol_label)}
+                        </Badge>
+                        {selectedChannel.enabled ? (
+                          <Badge tone="ok" dot>
+                            启用中
+                          </Badge>
+                        ) : (
+                          <Badge tone="warn">已停用</Badge>
+                        )}
+                      </div>
+                      {selectedChannel.base_url ? (
+                        <div className="channel-detail-url" title={selectedChannel.base_url}>
+                          {selectedChannel.base_url}
+                        </div>
+                      ) : (
+                        <div className="channel-detail-url">本地离线演示渠道</div>
+                      )}
+                    </div>
+
+                    <div className="channel-detail-actions">
+                      <span style={{ opacity: togglingId === `ch:${selectedChannel.id}` ? 0.5 : 1 }}>
+                        <Toggle
+                          checked={selectedChannel.enabled}
+                          onChange={(checked) => {
+                            if (togglingId !== `ch:${selectedChannel.id}`) {
+                              void toggleChannelEnabled(selectedChannel, checked);
+                            }
+                          }}
+                          label={selectedChannel.enabled ? "停用渠道" : "启用渠道"}
+                        />
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        icon={<RefreshCw size={13} />}
+                        loading={busy === selectedChannel.id}
+                        onClick={() => void testChannel(selectedChannel)}
+                      >
+                        测试
+                      </Button>
+                      {selectedChannel.protocol !== "mock" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<KeyRound size={13} />}
+                          onClick={() => setKeyChannelId(selectedChannel.id)}
+                        >
+                          密钥 ({selectedChannel.keys.length})
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<Pencil size={13} />}
+                        onClick={() => setChannelModal({ open: true, channel: selectedChannel })}
+                      >
+                        编辑
+                      </Button>
+                      <IconButton label="删除渠道" onClick={() => void removeChannel(selectedChannel)}>
+                        <Trash2 size={15} />
+                      </IconButton>
+                    </div>
+                  </div>
+
+                  {selectedChannel.note && (
+                    <div className="channel-detail-note">备注：{selectedChannel.note}</div>
+                  )}
+
+                  {selectedChannel.protocol !== "mock" && (
+                    <div className="channel-keys-strip">
+                      {selectedChannel.keys.length === 0 ? (
+                        <div className="channel-key-warn">
+                          <AlertTriangle size={14} />
+                          <span>还没有配置密钥，该渠道下模型将无法生成</span>
+                          <Button
+                            size="sm"
+                            variant="soft"
+                            onClick={() => setKeyChannelId(selectedChannel.id)}
+                          >
+                            添加密钥
+                          </Button>
+                        </div>
+                      ) : (
+                        selectedChannel.keys.map((key) => (
+                          <button
+                            type="button"
+                            key={key.id}
+                            className="channel-key-chip"
+                            onClick={() => setKeyChannelId(selectedChannel.id)}
+                            title="点击管理密钥池"
+                          >
+                            <span
+                              className={`key-dot ${key.status === "ok" ? "ok" : key.status === "error" ? "error" : ""}`}
+                            />
+                            <span className="channel-key-name">{key.label}</span>
+                            <span className="channel-key-mask">{key.masked}</span>
+                            <span className="channel-key-stat">
+                              {key.ok_count > 0
+                                ? `${key.ok_count} 次成功`
+                                : key.status === "error"
+                                  ? "异常"
+                                  : "未测试"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="detail-models-head">
+                  <div className="row" style={{ gap: 8 }}>
+                    <h3>
+                      渠道下属模型{" "}
+                      <span className="count">{(modelsByChannel.get(selectedChannel.id) ?? []).length}</span>
+                    </h3>
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    {(modelsByChannel.get(selectedChannel.id) ?? []).length > 3 && (
+                      <div className="ch-rail-search" style={{ width: 200 }}>
+                        <Search size={13} />
+                        <input
+                          className="input"
+                          value={modelQuery}
+                          onChange={(event) => setModelQuery(event.target.value)}
+                          placeholder="筛选本渠道模型…"
+                        />
+                      </div>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Plus size={14} />}
+                      onClick={() =>
+                        setModelModal({
+                          open: true,
+                          defaultChannelId: selectedChannel.id,
+                        })
+                      }
+                    >
+                      为此渠道添加模型
+                    </Button>
+                  </div>
+                </div>
+
+                {selectedChannelModels.length === 0 ? (
+                  <div className="panel">
+                    <EmptyState
+                      compact
+                      icon={<Boxes size={18} />}
+                      title={modelQuery ? "没有匹配的模型" : "该渠道下还没有配置模型"}
+                      description={
+                        modelQuery
+                          ? "换个关键词试试，或清空搜索条件。"
+                          : `为「${selectedChannel.name}」添加模型后，即可在创作台下拉里直接选用。`
+                      }
+                      action={
+                        modelQuery ? (
+                          <Button size="sm" variant="ghost" onClick={() => setModelQuery("")}>
+                            清空搜索
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            icon={<Plus size={14} />}
+                            onClick={() =>
+                              setModelModal({ open: true, defaultChannelId: selectedChannel.id })
+                            }
+                          >
+                            添加第一个模型
+                          </Button>
+                        )
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="model-table">
+                    {selectedChannelModels.map((model) => renderModelRow(model, false))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="overview-toolbar">
+                  <div className="ch-rail-search" style={{ flex: "1 1 220px", maxWidth: 320 }}>
+                    <Search size={13} />
+                    <input
+                      className="input"
+                      value={modelQuery}
+                      onChange={(event) => setModelQuery(event.target.value)}
+                      placeholder="搜索模型名、上游 ID 或渠道名…"
+                    />
+                    {modelQuery && (
+                      <button
+                        type="button"
+                        className="ch-rail-search-clear"
+                        onClick={() => setModelQuery("")}
+                        aria-label="清空搜索"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <Segmented
+                    size="sm"
+                    value={modalityFilter}
+                    onChange={setModalityFilter}
+                    options={[
+                      { value: "all", label: "全部类型" },
+                      { value: "image", label: "图像" },
+                      { value: "video", label: "视频" },
+                      { value: "audio", label: "配音" },
+                    ]}
+                  />
+
+                  <Segmented
+                    size="sm"
+                    value={availFilter}
+                    onChange={setAvailFilter}
+                    options={[
+                      { value: "all", label: "全部" },
+                      { value: "available", label: "可用" },
+                      { value: "unavailable", label: "不可用" },
+                    ]}
+                  />
+
+                  <Segmented
+                    size="sm"
+                    value={groupByChannel}
+                    onChange={setGroupByChannel}
+                    options={[
+                      { value: "flat", label: "平铺" },
+                      { value: "channel", label: "按渠道" },
+                    ]}
+                  />
+                </div>
+
+                {filteredAllModels.length === 0 ? (
+                  <div className="panel">
+                    <EmptyState
+                      compact
+                      icon={<Boxes size={18} />}
+                      title="没有符合条件的模型"
+                      description="调整搜索词或筛选条件，或添加一个新的创作模型。"
+                      action={
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setModelQuery("");
+                            setModalityFilter("all");
+                            setAvailFilter("all");
+                          }}
+                        >
+                          重置筛选
+                        </Button>
+                      }
+                    />
+                  </div>
+                ) : groupByChannel === "channel" ? (
+                  <div className="overview-groups">
+                    {groupedOverview.map((group) => (
+                      <div className="overview-group" key={group.channelId || group.channelName}>
+                        <div className="overview-group-head">
+                          <button
+                            type="button"
+                            className="overview-group-title"
+                            onClick={() => {
+                              if (group.channelId) {
+                                setSelectedId(group.channelId);
+                                setModelQuery("");
+                              }
+                            }}
+                          >
+                            <strong>{group.channelName}</strong>
+                            <span className="count">{group.items.length}</span>
+                          </button>
+                        </div>
+                        <div className="model-table">
+                          {group.items.map((model) => renderModelRow(model, false))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="model-table">
+                    {filteredAllModels.map((model) => renderModelRow(model, true))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
         </div>
       )}
 
@@ -325,9 +867,10 @@ export default function Models() {
         channel={channelModal.channel}
         protocols={protocols}
         onClose={() => setChannelModal({ open: false })}
-        onSaved={async () => {
+        onSaved={async (createdId) => {
           setChannelModal({ open: false });
           await Promise.all([refreshChannels(), refreshModels()]);
+          if (createdId) setSelectedId(createdId);
           toast("已保存渠道", "success");
         }}
       />
@@ -335,6 +878,7 @@ export default function Models() {
       <ModelModal
         open={modelModal.open}
         model={modelModal.model}
+        defaultChannelId={modelModal.defaultChannelId}
         channels={channels}
         protocols={protocols}
         onClose={() => setModelModal({ open: false })}
@@ -367,7 +911,7 @@ function ChannelModal({
   channel?: Channel;
   protocols: ProtocolDoc[];
   onClose: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (createdId?: string) => Promise<void>;
 }) {
   const { toast } = useStore();
   const [name, setName] = useState("");
@@ -419,13 +963,14 @@ function ChannelModal({
           note,
           enabled,
         });
+        await onSaved();
       } else {
         const keys = keysText
           .split(/\r?\n|,/)
           .map((line) => line.trim())
           .filter(Boolean)
           .map((secret, index) => ({ label: `密钥 ${index + 1}`, secret }));
-        await api.channels.create({
+        const created = await api.channels.create({
           name: name.trim(),
           protocol,
           base_url: baseUrl.trim(),
@@ -433,8 +978,8 @@ function ChannelModal({
           enabled,
           keys,
         });
+        await onSaved(created.id);
       }
-      await onSaved();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "保存失败", "error");
     } finally {
@@ -630,6 +1175,7 @@ function KeysModal({
 function ModelModal({
   open,
   model,
+  defaultChannelId,
   channels,
   protocols,
   onClose,
@@ -637,6 +1183,7 @@ function ModelModal({
 }: {
   open: boolean;
   model?: Model;
+  defaultChannelId?: string;
   channels: Channel[];
   protocols: ProtocolDoc[];
   onClose: () => void;
@@ -676,8 +1223,15 @@ function ModelModal({
       setOverridesText(JSON.stringify(model.overrides ?? {}, null, 2));
       setResponseFormat(model.overrides?.response_format === "b64_json" ? "b64_json" : "url");
     } else {
-      const first = channels[0];
-      setForm({ ...EMPTY_MODEL, channel_id: first?.id ?? "", overrides: {} });
+      const target =
+        (defaultChannelId ? channels.find((item) => item.id === defaultChannelId) : undefined) ??
+        channels[0];
+      setForm({
+        ...EMPTY_MODEL,
+        channel_id: target?.id ?? "",
+        modality: modalityForProtocol(target?.protocol),
+        overrides: {},
+      });
       setAspectText("1:1, 3:4, 16:9");
       setDurationText("5, 8");
       setResolutionText("720p, 1080p");
@@ -687,7 +1241,7 @@ function ModelModal({
     setDiscover(null);
     // Intentionally omit `channels` so background refreshes don't wipe unsaved form edits while open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, model?.id]);
+  }, [open, model?.id, defaultChannelId]);
 
   useEffect(() => {
     if (!open || model) return;
@@ -796,6 +1350,7 @@ function ModelModal({
           >
             <option value="image">图像</option>
             <option value="video">视频</option>
+            <option value="audio">配音 / TTS</option>
           </select>
         </Field>
         <Field label="启用">
@@ -910,6 +1465,10 @@ function ModelModal({
         <p className="hint-block">
           画幅（1:1 / 4:3 / 3:4 / 16:9 / 9:16）与清晰度（1K / 2K / 4K）在创作台统一选择，这里无需配置尺寸。
         </p>
+      ) : form.modality === "audio" ? (
+        <p className="hint-block">
+          配音 / TTS 模型可在「导演台 → 项目角色档案」中绑定各角色专属音色与语速，并对分镜对白一键合成配音入轨。
+        </p>
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
           <Field label="可选时长（秒）">
@@ -936,6 +1495,7 @@ function ModelModal({
             <option value="per_image">每张</option>
             <option value="per_request">每次</option>
             <option value="per_second">每秒</option>
+            <option value="per_1k_chars">每千字</option>
             <option value="unconfigured">不计价</option>
           </select>
         </Field>

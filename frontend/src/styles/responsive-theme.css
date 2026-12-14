@@ -41,19 +41,33 @@
 
 @media (max-width: 980px) {
   .app {
-    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-columns: 64px minmax(0, 1fr);
   }
   .rail-item span {
     font-size: 9.5px;
   }
   .page {
-    padding: 18px 16px 60px;
+    padding: 10px 10px 24px 10px;
+    overflow-y: auto;
+  }
+  .models-workbench,
+  .lib-layout,
+  .project-workspace,
+  .director-layout,
+  .settings-layout {
+    overflow: visible;
+    flex: none;
+  }
+  .models-detail,
+  .lib-main,
+  .project-content,
+  .director-main,
+  .settings-content {
+    height: auto;
+    overflow: visible;
   }
   .topbar {
-    padding: 0 16px;
-  }
-  .crumbs em {
-    display: none;
+    padding: 0 10px;
   }
   .studio,
   .studio.no-refs {
@@ -79,9 +93,17 @@
     align-items: flex-start;
     gap: 12px;
   }
-  .model-row {
+  .model-row,
+  .model-row-v2 {
     grid-template-columns: 1fr;
     gap: 8px;
+  }
+  .models-workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .models-rail {
+    position: static;
+    max-height: 300px;
   }
   .lib-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -155,7 +177,7 @@
     gap: 6px;
   }
   .page-head h1 {
-    font-size: 25px;
+    font-size: 15px;
   }
   .lib-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -178,10 +200,11 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  padding: 22px;
+  padding: 18px;
   border-radius: var(--radius);
   border: 1px solid var(--line);
-  background: linear-gradient(180deg, var(--fill-1), transparent 55%), var(--panel);
+  background: var(--panel);
+  box-shadow: var(--panel-shadow);
 }
 
 .onboard-step {

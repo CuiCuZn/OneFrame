@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
+import re
 import sqlite3
 from collections import defaultdict
 from pathlib import Path
@@ -911,9 +913,85 @@ def item_facets(conn: sqlite3.Connection, item_id: str) -> dict[str, list[str]]:
     return grouped
 
 
+_MALE_ZH_TOKENS = ("男性", "男士", "男装", "男生", "男款", "男婚服", "男子")
+_FEMALE_ZH_TOKENS = (
+    "女性",
+    "女士",
+    "女装",
+    "女生",
+    "女款",
+    "女孩",
+    "女子",
+    "连衣裙",
+    "半身裙",
+    "旗袍",
+    "吊带裙",
+    "百褶裙",
+    "马面裙",
+    "襦裙",
+    "袄裙",
+    "女衫",
+)
+_MALE_EN_RE = re.compile(r"\b(?:male|man|men|boy|gentleman)\b", re.IGNORECASE)
+_FEMALE_EN_RE = re.compile(r"\b(?:female|woman|women|girl|lady)\b", re.IGNORECASE)
+_GENDER_FACET_VALUES = ("男装", "女装", "男性", "女性")
+
+
+def infer_gender(
+    row: dict[str, Any],
+    facets: dict[str, list[str]] | Iterable[str] | None = None,
+) -> str:
+    """Infer ``'male'``, ``'female'``, ``'couple'``, or ``''`` from item metadata and facets."""
+
+    meta = row.get("meta")
+    if isinstance(meta, str):
+        meta = db.loads(meta, {})
+    elif not isinstance(meta, dict):
+        meta = {}
+
+    series = str(meta.get("series") or "")
+    cat_path = str(row.get("category_path") or "")
+    title = str(row.get("title") or "")
+    tags_text = str(row.get("tags") or "")
+    meta_tags = {str(t).strip() for t in (meta.get("tags") or []) if str(t).strip()}
+
+    if isinstance(facets, dict):
+        facet_vals = {str(v).strip() for vals in facets.values() for v in vals}
+    elif facets is not None:
+        facet_vals = {str(v).strip() for v in facets}
+    else:
+        facet_vals = set()
+
+    if "双人" in series or "双人" in cat_path or "双人" in title or "双人" in meta_tags:
+        return "couple"
+
+    has_male_tag = bool(meta_tags & {"男性", "男装", "男"}) or bool(facet_vals & {"男装", "男性"})
+    has_female_tag = bool(meta_tags & {"女性", "女装", "女"}) or bool(facet_vals & {"女装", "女性"})
+    if has_male_tag and has_female_tag:
+        return "couple"
+    if has_male_tag:
+        return "male"
+    if has_female_tag:
+        return "female"
+
+    text = f"{title} {cat_path} {series} {tags_text}"
+    has_male_kw = any(tok in text for tok in _MALE_ZH_TOKENS) or bool(_MALE_EN_RE.search(text))
+    has_female_kw = any(tok in text for tok in _FEMALE_ZH_TOKENS) or bool(_FEMALE_EN_RE.search(text))
+    if has_male_kw and not has_female_kw:
+        return "male"
+    if has_female_kw and not has_male_kw:
+        return "female"
+
+    if str(meta.get("source_repo") or "") == "anhao/ai-pose-gallery-zh":
+        return "female"
+
+    return ""
+
+
 def serialize_item(row: dict) -> dict[str, Any]:
     item = dict(row)
     item["meta"] = db.loads(item.get("meta"), {})
+    item["gender"] = infer_gender(item, item.get("facets"))
     item["url"] = f"/api/library/{item['id']}/file"
     item["thumb_url"] = f"/api/library/{item['id']}/file?size=thumb"
     if item.get("has_depth") and item.get("depth_path"):
@@ -959,8 +1037,20 @@ def random_item(
     category: str = "",
     facets: Iterable[tuple[str, str]] = (),
     exclude: Iterable[str] = (),
+    gender: str = "",
+    match_id: str = "",
     include_nsfw: bool = True,
 ) -> dict[str, Any] | None:
+    target_gender = (gender or "").strip().lower()
+    if target_gender not in ("male", "female"):
+        target_gender = ""
+    if not target_gender and match_id:
+        anchor = db.one(conn, "SELECT * FROM library_items WHERE id = ?", (match_id,))
+        if anchor:
+            inferred = infer_gender(anchor, item_facets(conn, anchor["id"]))
+            if inferred in ("male", "female"):
+                target_gender = inferred
+
     where, args = _scope(
         kind=kind,
         query=query,
@@ -978,13 +1068,38 @@ def random_item(
         marks = ",".join("?" for _ in excluded)
         where += f" AND i.id NOT IN ({marks})"
         args.extend(excluded)
-    row = db.one(
-        conn,
-        f"SELECT i.* FROM library_items i WHERE {where} ORDER BY RANDOM() LIMIT 1",
-        args,
-    )
-    if not row:
-        return None
+
+    if not target_gender:
+        row = db.one(
+            conn,
+            f"SELECT i.* FROM library_items i WHERE {where} ORDER BY RANDOM() LIMIT 1",
+            args,
+        )
+        if not row:
+            return None
+    else:
+        rows = db.rows(conn, f"SELECT i.* FROM library_items i WHERE {where}", args)
+        if not rows:
+            return None
+        marks = ",".join("?" for _ in _GENDER_FACET_VALUES)
+        facet_map: dict[str, set[str]] = defaultdict(set)
+        for frow in db.rows(
+            conn,
+            f"SELECT item_id, value FROM library_facets WHERE value IN ({marks})",
+            list(_GENDER_FACET_VALUES),
+        ):
+            facet_map[frow["item_id"]].add(frow["value"])
+        strict: list[dict[str, Any]] = []
+        neutral: list[dict[str, Any]] = []
+        for candidate in rows:
+            inferred = infer_gender(candidate, facet_map.get(candidate["id"]))
+            if inferred == target_gender:
+                strict.append(candidate)
+            elif not inferred:
+                neutral.append(candidate)
+        pool = strict or neutral or rows
+        row = random.choice(pool)
+
     _attach_facets(conn, [row])
     return serialize_item(row)
 

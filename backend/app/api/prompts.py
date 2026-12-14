@@ -7,10 +7,11 @@ import sqlite3
 from fastapi import APIRouter, Depends, Query
 
 from .. import db
-from ..core import prompt_enhance, prompt_rewrite
+from ..core import prompt as prompt_engine, prompt_enhance, prompt_rewrite
 from ..errors import Conflict, NotFound
+from ..providers import BUILTIN_VOICES
 from .deps import get_conn
-from .schemas import EnhanceIn, PromptIn
+from .schemas import EnhanceIn, PromptIn, ResolveRefsIn
 
 router = APIRouter(prefix="/api", tags=["prompts"])
 
@@ -137,3 +138,20 @@ async def enhance_prompt(data: EnhanceIn, conn: sqlite3.Connection = Depends(get
     if payload.pop("mode") == "llm":
         return await prompt_rewrite.rewrite(conn, payload)
     return prompt_enhance.enhance(payload)
+
+
+@router.post("/prompts/resolve-refs")
+def resolve_prompt_refs(data: ResolveRefsIn):
+    return prompt_engine.resolve_at_refs(
+        data.prompt,
+        data.refs,
+        first_frame_mode=data.first_frame_mode,
+    )
+
+
+@router.get("/prompts/camera-presets")
+def list_camera_presets():
+    return {
+        "camera_presets": prompt_engine.camera_preset_catalog(),
+        "voices": BUILTIN_VOICES,
+    }

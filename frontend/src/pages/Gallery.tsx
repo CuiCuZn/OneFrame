@@ -46,7 +46,6 @@ import {
   Chip,
   EmptyState,
   IconButton,
-  PageHead,
 } from "../components/ui";
 
 function hasAssetRefs(asset: Asset): boolean {
@@ -380,17 +379,6 @@ export default function Gallery() {
 
   return (
     <>
-      <PageHead
-        eyebrow="Works"
-        title="作品库"
-        description="所有出图与视频都在本地；收藏、复用提示词、下载原文件，不依赖任何云端相册。"
-        actions={
-          <Button variant="soft" icon={<Wand2 size={15} />} onClick={() => (window.location.hash = "#/studio")}>
-            去创作
-          </Button>
-        }
-      />
-
       <div className="filter-bar">
         <Chip
           active={!kind && !favorite && !adoptedOnly && !lockedOnly && !projectFilter}
@@ -468,7 +456,7 @@ export default function Gallery() {
           />
         </div>
       ) : (
-        <>
+        <div className="page-scroll">
           <div className="gallery-grid">
             {items.map((asset) => (
               <div
@@ -538,13 +526,13 @@ export default function Gallery() {
             ))}
           </div>
           {items.length < total && (
-            <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
+            <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
               <Button variant="soft" loading={loading} onClick={() => void load(offset + 32)}>
                 加载更多（{items.length}/{total}）
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {detail && (

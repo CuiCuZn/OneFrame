@@ -1,4 +1,4 @@
-export type Modality = "image" | "video";
+export type Modality = "image" | "video" | "audio";
 export type AssetKind = "image" | "video" | "audio";
 
 export interface KeyInfo {
@@ -41,7 +41,7 @@ export interface Caps {
 }
 
 export interface Price {
-  mode: "unconfigured" | "per_image" | "per_request" | "per_second";
+  mode: "unconfigured" | "per_image" | "per_request" | "per_second" | "per_1k_chars";
   amount: number;
   currency: string;
 }
@@ -248,6 +248,7 @@ export interface LibraryItem {
   category: string;
   category_path: string;
   tags: string;
+  gender?: string;
   image_path: string;
   thumb_path: string | null;
   depth_url: string | null;
@@ -309,6 +310,7 @@ export interface ProtocolDoc {
   modalities: string[];
   supports_reference: boolean;
   supports_video: boolean;
+  supports_audio?: boolean;
   supports_mask?: boolean;
   params: string[];
   about: string;
@@ -316,6 +318,43 @@ export interface ProtocolDoc {
   key_hint?: string;
   docs?: string;
   template?: Record<string, unknown>;
+}
+
+export interface CameraMovePreset {
+  id: string;
+  name: string;
+  category: string;
+  zh: string;
+  en: string;
+}
+
+export interface VoicePreset {
+  id: string;
+  name: string;
+  gender: string;
+  style: string;
+}
+
+export type ProjectEntityKind = "character" | "scene" | "prop";
+
+export interface ProjectEntity {
+  id: string;
+  project_id: string;
+  kind: ProjectEntityKind;
+  name: string;
+  summary: string;
+  appearance: string;
+  voice_id: string;
+  voice_name: string;
+  voice_speed: number;
+  primary_asset_id: string | null;
+  primary_asset: AssetLineageBrief | null;
+  sheet_asset_id: string | null;
+  sheet_asset: AssetLineageBrief | null;
+  meta: Record<string, unknown>;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface StylePreset {
@@ -488,7 +527,7 @@ export interface AuthStatus {
 }
 
 export interface StoryboardShotCandidate extends AssetLineageBrief {
-  role: "keyframe" | "video" | "candidate";
+  role: "keyframe" | "video" | "candidate" | "audio" | "last_frame";
 }
 
 export interface StoryboardShot {
@@ -506,8 +545,14 @@ export interface StoryboardShot {
   notes: string;
   ref_asset_ids: string[];
   ref_assets: AssetLineageBrief[];
+  entity_ids: string[];
+  entities: ProjectEntity[];
   hero_asset_id: string | null;
   hero_asset: AssetLineageBrief | null;
+  audio_asset_id: string | null;
+  audio_asset: AssetLineageBrief | null;
+  last_frame_asset_id: string | null;
+  last_frame_asset: AssetLineageBrief | null;
   candidates: StoryboardShotCandidate[];
   sort_order: number;
   created_at: string;
@@ -536,6 +581,7 @@ export interface StoryboardData {
   project_id: string;
   project_name: string;
   scenes: StoryScene[];
+  entities?: ProjectEntity[];
   scene_count: number;
   shot_count: number;
   total_duration_ms: number;

@@ -66,3 +66,45 @@ def test_v1_routes_become_independent_models(tmp_path: Path):
     tables = {row[0] for row in backup.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "routes" in tables
     backup.close()
+
+
+def test_v15_adds_assets_channel_name_and_backfills(tmp_path: Path):
+    source = tmp_path / "v14.db"
+    conn = sqlite3.connect(source)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE app_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE channels (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE models (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL DEFAULT '');
+        CREATE TABLE jobs (id TEXT PRIMARY KEY, channel_name TEXT NOT NULL DEFAULT '');
+        CREATE TABLE assets (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL,
+          job_id TEXT,
+          model_id TEXT,
+          meta TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        """
+    )
+    now = db.now()
+    conn.execute("INSERT INTO app_meta VALUES ('schema_version', '14')")
+    conn.execute("INSERT INTO channels VALUES ('ch1', 'YeeMagine')")
+    conn.execute("INSERT INTO models VALUES ('m1', 'ch1')")
+    conn.execute("INSERT INTO jobs VALUES ('j1', 'Cortex')")
+    conn.execute("INSERT INTO assets VALUES ('a1', 'image', 'j1', NULL, '{}', ?)", (now,))
+    conn.execute("INSERT INTO assets VALUES ('a2', 'image', NULL, 'm1', '{}', ?)", (now,))
+    conn.execute("INSERT INTO assets VALUES ('a3', 'image', NULL, NULL, '{\"channel\":\"流光绘影\"}', ?)", (now,))
+    conn.commit()
+
+    db._migrate_v15(conn, source)  # noqa: SLF001
+    conn.commit()
+
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(assets)")}
+    assert "channel_name" in cols
+    got = {row["id"]: row["channel_name"] for row in db.rows(conn, "SELECT id, channel_name FROM assets")}
+    assert got == {"a1": "Cortex", "a2": "YeeMagine", "a3": "流光绘影"}
+    conn.close()
+    assert (tmp_path / "v14.db.v14.bak").exists()
+

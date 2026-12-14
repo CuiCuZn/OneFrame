@@ -15,7 +15,7 @@ from .. import config
 from ..core import net
 from ..errors import ProviderError, Unsupported
 
-Modality = Literal["image", "video"]
+Modality = Literal["image", "video", "audio"]
 
 
 @dataclass
@@ -98,6 +98,7 @@ class Adapter:
     modalities: set[str] = {"image"}
     supports_reference: bool = False
     supports_video: bool = False
+    supports_audio: bool = False
     supports_mask: bool = False
     # Parameter keys this adapter understands (used for the model editor).
     param_keys: tuple[str, ...] = ()

@@ -59,6 +59,7 @@ export default function StudioLightbox({
   onVideoMetadata?: (asset: JobAsset | Asset, meta: { width?: number; height?: number; duration_ms?: number }) => void;
 }) {
   const { copied, copy } = useCopy();
+  useEsc(onClose, Boolean(asset));
   if (!asset) return null;
   const prompt = (asset as Asset).prompt;
   const negative = (asset as Asset).negative;
@@ -67,7 +68,6 @@ export default function StudioLightbox({
   const posterUrl = (asset as Asset).poster_url || asset.poster_url || asset.thumb_url;
   const params = ((asset as Asset).params ?? {}) as Record<string, unknown>;
   const isFavorite = Boolean(asset.favorite);
-  useEsc(onClose, true);
   const isAdopted = Boolean(asset.adopted);
   const isLocked = Boolean(asset.locked);
 

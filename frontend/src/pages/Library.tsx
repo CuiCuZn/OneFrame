@@ -29,7 +29,6 @@ import {
   EmptyState,
   Field,
   Modal,
-  PageHead,
 } from "../components/ui";
 
 const KIND_LABEL: Record<string, string> = {
@@ -330,38 +329,41 @@ export default function Library({ onUse }: { onUse: () => void }) {
 
   return (
     <>
-      <PageHead
-        eyebrow="References"
-        title="参考库"
-        description="姿势、服装、人像与自己的素材放在一起。分类可以一层层点开，也可以直接搜关键词。这里只索引本地文件，不会把你的素材上传到任何地方。"
-        actions={
-          <>
-            <Button variant="soft" icon={<FolderInput size={15} />} onClick={() => setImportOpen(true)}>
-              导入文件夹
-            </Button>
-            <Button variant="ghost" icon={<Link2 size={15} />} onClick={() => setUrlOpen(true)}>
-              从 URL 导入
-            </Button>
-            <Button variant="ghost" icon={<Shirt size={15} />} onClick={() => setCostumeOpen(true)}>
-              提取服饰
-            </Button>
-            <label className="btn btn-primary btn-md" style={{ cursor: "pointer" }}>
-              <Upload size={15} />
-              <span>上传参考</span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                hidden
-                onChange={(event) => {
-                  void upload(event.target.files);
-                  event.target.value = "";
-                }}
-              />
-            </label>
-          </>
-        }
-      />
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          {facets && facets.grand_total > 0 && (
+            <span className="page-toolbar-stat">
+              素材 <b>{facets.visible_total}</b> 项
+            </span>
+          )}
+          {breadcrumb && <span className="page-toolbar-meta">{breadcrumb}</span>}
+        </div>
+        <div className="page-toolbar-right">
+          <Button variant="soft" size="sm" icon={<FolderInput size={14} />} onClick={() => setImportOpen(true)}>
+            导入文件夹
+          </Button>
+          <Button variant="ghost" size="sm" icon={<Link2 size={14} />} onClick={() => setUrlOpen(true)}>
+            从 URL 导入
+          </Button>
+          <Button variant="ghost" size="sm" icon={<Shirt size={14} />} onClick={() => setCostumeOpen(true)}>
+            提取服饰
+          </Button>
+          <label className="btn btn-primary btn-sm" style={{ cursor: "pointer" }}>
+            <Upload size={14} />
+            <span>上传参考</span>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              hidden
+              onChange={(event) => {
+                void upload(event.target.files);
+                event.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+      </div>
 
       {facets && facets.grand_total > 0 ? (
         <div className="lib-layout">
@@ -764,7 +766,7 @@ export default function Library({ onUse }: { onUse: () => void }) {
             <img
               src={detailVariant === "depth" && detail.depth_url ? detail.depth_url : detail.url}
               alt=""
-              style={{ maxHeight: 420, maxWidth: "58%", borderRadius: 12, objectFit: "contain", background: "#0b0d10" }}
+              style={{ maxHeight: 420, maxWidth: "58%", borderRadius: 12, objectFit: "contain", background: "var(--stage-soft)" }}
             />
             <div style={{ display: "flex", flexDirection: "column", gap: 10, flex: 1, minWidth: 0 }}>
               <div className="kv">

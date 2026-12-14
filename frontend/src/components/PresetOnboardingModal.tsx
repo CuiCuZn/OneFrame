@@ -205,8 +205,8 @@ export default function PresetOnboardingModal({
                       <div className="preset-model-title">
                         <strong>{item.name}</strong>
                         <code>{item.upstream_model}</code>
-                        <Badge tone={item.modality === "video" ? "accent" : "neutral"}>
-                          {item.modality === "video" ? "视频" : "图像"}
+                        <Badge tone={item.modality === "video" ? "accent" : item.modality === "audio" ? "ok" : "neutral"}>
+                          {item.modality === "video" ? "视频" : item.modality === "audio" ? "配音" : "图像"}
                         </Badge>
                       </div>
                       <span className="preset-model-desc">{item.description}</span>
@@ -220,7 +220,11 @@ export default function PresetOnboardingModal({
                       {item.price.mode !== "unconfigured" && (
                         <span className="faint" style={{ fontSize: 11 }}>
                           {money(item.price.amount, item.price.currency)}
-                          {item.price.mode === "per_second" ? "/秒" : "/张"}
+                          {item.price.mode === "per_second"
+                            ? "/秒"
+                            : item.price.mode === "per_1k_chars"
+                              ? "/千字"
+                              : "/张"}
                         </span>
                       )}
                     </div>

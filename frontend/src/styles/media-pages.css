@@ -1,11 +1,12 @@
 /* ── library / gallery grids ──────────────────────────────── */
 
 .filter-bar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .filter-bar .search {
@@ -173,7 +174,7 @@
   min-height: 280px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: #0b0d10;
+  background: var(--stage-soft);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -198,7 +199,7 @@
   min-height: 300px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: #0b0d10;
+  background: var(--stage-soft);
   overflow: hidden;
   cursor: grab;
   touch-action: none;
@@ -345,7 +346,7 @@
   max-height: 260px;
   object-fit: contain;
   border-radius: 10px;
-  background: #0b0d10;
+  background: var(--stage-soft);
 }
 
 .tool-source {
@@ -376,7 +377,7 @@
 }
 
 .tool-error {
-  color: #ff8a8a;
+  color: var(--danger-text);
   margin: 0;
   font-size: 11px;
   line-height: 1.5;
@@ -398,7 +399,7 @@
   max-height: 260px;
   object-fit: contain;
   border-radius: 8px;
-  background: #0b0d10;
+  background: var(--stage-soft);
 }
 
 .video-tools {
@@ -521,7 +522,7 @@
 }
 
 .task-meta .task-error {
-  color: #ff8a8a;
+  color: var(--danger-text);
 }
 
 .task-progress {
@@ -655,7 +656,7 @@
   align-self: start;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background: #0b0d10;
+  background: var(--stage-soft);
   overflow: hidden;
 }
 
@@ -738,7 +739,7 @@
   min-height: 380px;
   border-radius: 12px;
   border: 1px solid var(--line);
-  background-color: #0b0d10;
+  background-color: var(--stage-soft);
   display: grid;
   place-items: center;
   padding: 8px;
@@ -783,7 +784,7 @@
 }
 
 .split-cell.is-on {
-  background: rgba(255, 122, 69, 0.24);
+  background: var(--accent-soft-2);
   border-color: var(--accent);
 }
 
@@ -1085,28 +1086,31 @@
 
 .lib-use:hover {
   background: var(--accent);
-  color: #1a0d06;
+  color: var(--accent-fg);
   border-color: transparent;
 }
 
 /* ── library: category tree, facet chips, detail groups ───── */
 
 .lib-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr);
-  gap: 18px;
-  align-items: start;
+  grid-template-columns: 244px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .lib-side {
-  position: sticky;
-  top: 78px;
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 104px);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
   background: var(--panel);
+  box-shadow: var(--panel-shadow);
   overflow: hidden;
 }
 
@@ -1156,6 +1160,8 @@
 }
 
 .lib-side-scroll {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 8px 8px 12px;
 }
@@ -1394,6 +1400,11 @@
 
 .lib-main {
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 12px;
 }
 
 .lib-facet-bar {
@@ -1814,20 +1825,28 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 28px;
   padding: 0 8px 0 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: var(--fill-1);
+  background: var(--panel);
   color: var(--muted);
   font-size: 12px;
 }
 
 .project-switcher-select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
   background: transparent;
+  background-image: var(--select-chevron);
+  background-position: right 0 center;
+  background-size: 12px 12px;
+  background-repeat: no-repeat;
   border: 0;
   color: var(--text);
   font-size: 12px;
+  padding-right: 16px;
   outline: none;
   max-width: 150px;
   cursor: pointer;
@@ -1868,19 +1887,20 @@
 
 .project-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
 }
 
 .project-card {
   display: flex;
   flex-direction: column;
-  border-radius: 14px;
+  border-radius: var(--radius);
   border: 1px solid var(--line);
   background: var(--panel);
+  box-shadow: var(--panel-shadow);
   overflow: hidden;
   cursor: pointer;
-  transition: border-color 0.16s ease, transform 0.16s ease;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
 
 .project-card:hover {
@@ -1974,22 +1994,40 @@
 }
 
 .project-workspace {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .project-folders-pane {
   padding: 12px;
-  position: sticky;
-  top: 16px;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .folder-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.project-content {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 12px;
 }
 
 .folder-item {
@@ -2327,11 +2365,11 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
+  height: 28px;
   padding: 0 8px 0 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
-  background: var(--fill-1);
+  background: var(--panel);
   font-size: 12px;
   color: var(--text-2);
 }
@@ -2371,18 +2409,20 @@
 
 /* ── Director Storyboard (D3-M1) ────────────────────────────────────────── */
 .director-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .director-scenes {
   padding: 12px;
-  position: sticky;
-  top: 16px;
-  max-height: calc(100vh - 120px);
-  overflow: auto;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .scene-list {
@@ -2455,6 +2495,11 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 12px;
 }
 
 .director-scene-head {
@@ -2634,9 +2679,14 @@
 
 /* ── Nonlinear Timeline Editor (D3-M2) ──────────────────────────────────── */
 .timeline-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  padding-bottom: 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .timeline-top {
@@ -2871,27 +2921,30 @@
 
 /* ── Free Node-Graph Canvas (D3-M3) ─────────────────────────────────────── */
 .canvas-shell {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 .canvas-toolbar {
+  flex: none;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--fill-1);
 }
 
 .canvas-viewport {
   position: relative;
-  height: calc(100vh - 230px);
-  min-height: 520px;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
-  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-image: radial-gradient(var(--line-2) 1px, transparent 1px);
   background-size: 20px 20px;
   background-color: var(--bg);
 }

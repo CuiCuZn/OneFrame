@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   FileText,
+  Film,
   Image as ImageIcon,
   Link2,
   Loader2,
+  Pencil,
   Play,
   Plus,
   Save,
@@ -18,8 +20,8 @@ import {
 import { api, ApiError } from "../lib/api";
 import { useInterval } from "../lib/hooks";
 import { useStore } from "../lib/store";
-import type { Asset, CanvasBoard, CanvasEdge, CanvasNode, CanvasNodeType } from "../lib/types";
-import { Badge, Button, EmptyState, Modal, PageHead } from "../components/ui";
+import type { Asset, CameraMovePreset, CanvasBoard, CanvasEdge, CanvasNode, CanvasNodeType } from "../lib/types";
+import { Badge, Button, EmptyState, Field, IconButton, Modal } from "../components/ui";
 
 const NODE_W = 246;
 const NODE_H = 156;
@@ -51,9 +53,23 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
   const [assetPickNodeId, setAssetPickNodeId] = useState<string | null>(null);
   const [projectAssets, setProjectAssets] = useState<Asset[]>([]);
   const [runningJobs, setRunningJobs] = useState<Record<string, string>>({});
+  const [cameraPresets, setCameraPresets] = useState<CameraMovePreset[]>([]);
+  const [extractingNodeId, setExtractingNodeId] = useState<string | null>(null);
+  const [nameModal, setNameModal] = useState<{ open: boolean; mode: "create" | "rename"; value: string }>({
+    open: false,
+    mode: "create",
+    value: "",
+  });
+  const [nameBusy, setNameBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const dragRef = useRef<{ nodeId: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const availableModels = useMemo(() => models.filter((m) => m.available), [models]);
+  const availableModels = useMemo(() => models.filter((m) => m.available && m.modality !== "audio"), [models]);
+
+  useEffect(() => {
+    api.cameraPresets().then((res) => setCameraPresets(res.camera_presets)).catch(() => {});
+  }, []);
 
   const loadAll = useCallback(
     async (preferId?: string, silent = false) => {
@@ -73,8 +89,10 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
         setList(cRes.items);
         setProjectAssets(aRes.items.filter((a) => a.kind !== "audio"));
         const nextId =
-          (preferId && cRes.items.some((i) => i.id === preferId)
-            ? preferId
+          (preferId !== undefined
+            ? preferId && cRes.items.some((i) => i.id === preferId)
+              ? preferId
+              : cRes.items[0]?.id
             : activeId && cRes.items.some((i) => i.id === activeId)
               ? activeId
               : cRes.items[0]?.id) ?? "";
@@ -192,16 +210,59 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
     return map;
   }, [board, projectAssets]);
 
-  const createCanvas = async () => {
+  const openCreateCanvas = () => {
     if (!resolvedProjectId) return;
-    const name = window.prompt("新建画布名称", `创意画布 ${list.length + 1}`);
-    if (!name || !name.trim()) return;
+    setNameModal({ open: true, mode: "create", value: `创意画布 ${list.length + 1}` });
+  };
+
+  const openRenameCanvas = () => {
+    if (!board) return;
+    setNameModal({ open: true, mode: "rename", value: board.name });
+  };
+
+  const submitCanvasName = async () => {
+    if (!resolvedProjectId) return;
+    const trimmed = nameModal.value.trim();
+    if (!trimmed) {
+      toast("请输入画布名称", "error");
+      return;
+    }
+    setNameBusy(true);
     try {
-      const created = await api.canvases.create(resolvedProjectId, { name: name.trim() });
-      await loadAll(created.id);
-      toast(`已创建画布「${created.name}」`, "success");
+      if (nameModal.mode === "create") {
+        const created = await api.canvases.create(resolvedProjectId, { name: trimmed });
+        setNameModal((cur) => ({ ...cur, open: false }));
+        await loadAll(created.id);
+        toast(`已创建画布「${created.name}」`, "success");
+      } else if (board) {
+        const updated = await api.canvases.update(resolvedProjectId, board.id, { name: trimmed });
+        setBoard(updated);
+        setList((cur) => cur.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)));
+        setNameModal((cur) => ({ ...cur, open: false }));
+        toast(`画布已重命名为「${updated.name}」`, "success");
+      }
     } catch (error) {
-      toast(error instanceof ApiError ? error.message : "创建画布失败", "error");
+      toast(error instanceof ApiError ? error.message : nameModal.mode === "create" ? "创建画布失败" : "重命名画布失败", "error");
+    } finally {
+      setNameBusy(false);
+    }
+  };
+
+  const confirmDeleteCanvas = async () => {
+    if (!resolvedProjectId || !board) return;
+    setDeleting(true);
+    try {
+      const removedName = board.name;
+      const fallbackId = list.find((item) => item.id !== board.id)?.id ?? "";
+      await api.canvases.remove(resolvedProjectId, board.id);
+      setDeleteOpen(false);
+      setConnectFrom(null);
+      await loadAll(fallbackId);
+      toast(`已删除画布「${removedName}」`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除画布失败", "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -306,12 +367,38 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
         model_id: modelId,
         aspect_ratio: String(node.data.aspect_ratio || "16:9"),
         resolution: String(node.data.resolution || "1K"),
+        camera_preset: String(node.data.camera_preset || ""),
       });
       setRunningJobs((current) => ({ ...current, [node.id]: res.job_id }));
       void refreshActiveJobs();
       toast(`已汇聚上游依赖（参考 ${res.ref_count} 张）并提交生成`, "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "运行节点失败", "error");
+    }
+  };
+
+  const extractLastFrame = async (node: CanvasNode) => {
+    if (!resolvedProjectId || !board) return;
+    setExtractingNodeId(node.id);
+    try {
+      if (dirty) {
+        await api.canvases.update(resolvedProjectId, board.id, {
+          nodes,
+          edges,
+          viewport: { x: 0, y: 0, zoom },
+        });
+        setDirty(false);
+      }
+      const res = await api.canvases.extractLastFrame(resolvedProjectId, board.id, node.id);
+      setBoard(res.canvas);
+      setNodes(res.canvas.nodes);
+      setEdges(res.canvas.edges);
+      setDirty(false);
+      toast("已抽取视频尾帧并追加到右侧参考节点，可直接连线继续生成！", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "提取尾帧失败", "error");
+    } finally {
+      setExtractingNodeId(null);
     }
   };
 
@@ -349,48 +436,38 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
 
   if (projects.length === 0) {
     return (
-      <>
-        <PageHead
-          eyebrow="Canvas · D3"
-          title="自由画布 · 节点图编排"
-          description="将灵感便签、提示词、参考素材与生成模型连线编排，按上游依赖自动汇聚执行。"
+      <div className="panel">
+        <EmptyState
+          icon={<Workflow size={22} />}
+          title="先创建一个项目"
+          description="自由画布归属于项目下管理，请先创建项目。"
+          action={
+            <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
+              前往新建项目
+            </Button>
+          }
         />
-        <div className="panel">
-          <EmptyState
-            icon={<Workflow size={22} />}
-            title="先创建一个项目"
-            description="自由画布归属于项目下管理，请先创建项目。"
-            action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
-                前往新建项目
-              </Button>
-            }
-          />
-        </div>
-      </>
+      </div>
     );
   }
 
   return (
     <>
-      <PageHead
-        eyebrow="Canvas · D3"
-        title="自由画布 · 节点图编排"
-        description="自由拖拽摆放提示词、参考素材与生成节点，用连线组合上游依赖并一键执行。"
-        actions={
-          <>
-            <select
-              className="select select-compact"
-              value={resolvedProjectId}
-              onChange={(event) => setActiveProjectId(event.target.value)}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  项目：{p.name}
-                </option>
-              ))}
-            </select>
-            {list.length > 0 && (
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          <select
+            className="select select-compact"
+            value={resolvedProjectId}
+            onChange={(event) => setActiveProjectId(event.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                项目：{p.name}
+              </option>
+            ))}
+          </select>
+          {list.length > 0 && (
+            <>
               <select
                 className="select select-compact"
                 value={activeId}
@@ -402,16 +479,33 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
                   </option>
                 ))}
               </select>
-            )}
-            <a className="btn btn-ghost" href={api.projects.exportBundleUrl(resolvedProjectId)}>
-              <Archive size={14} /> 离线打包 ZIP
-            </a>
-            <Button variant="primary" icon={<Plus size={14} />} onClick={() => void createCanvas()}>
-              新建画布
-            </Button>
-          </>
-        }
-      />
+              {board && (
+                <>
+                  <IconButton label="重命名当前画布" onClick={openRenameCanvas}>
+                    <Pencil size={14} />
+                  </IconButton>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    icon={<Trash2 size={14} />}
+                    onClick={() => setDeleteOpen(true)}
+                  >
+                    删除画布
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="page-toolbar-right">
+          <a className="btn btn-ghost btn-sm" href={api.projects.exportBundleUrl(resolvedProjectId)}>
+            <Archive size={14} /> 离线打包 ZIP
+          </a>
+          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreateCanvas}>
+            新建画布
+          </Button>
+        </div>
+      </div>
 
       {loading && !board ? (
         <div className="loading-row">
@@ -424,7 +518,7 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
             title="该项目还没有创意画布"
             description="创建一张自由画布，把提示词节点和素材节点连线到生成节点，探索多分支视觉方案。"
             action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={() => void createCanvas()}>
+              <Button variant="primary" icon={<Plus size={15} />} onClick={openCreateCanvas}>
                 新建第一张画布
               </Button>
             }
@@ -481,6 +575,7 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
                   const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
                   return (
                     <g key={edge.id} className="canvas-edge-group">
+                      <title>点击断开这条依赖连线</title>
                       <path
                         d={d}
                         className="canvas-edge-path"
@@ -556,19 +651,52 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
                       {node.type === "asset" && (
                         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                           {preview ? (
-                            <img src={preview.thumb_url} alt="" className="canvas-node-img" />
+                            preview.kind === "video" ? (
+                              <video src={preview.url} poster={preview.thumb_url} controls muted playsInline className="canvas-node-img" />
+                            ) : (
+                              <img src={preview.thumb_url} alt="" className="canvas-node-img" />
+                            )
                           ) : (
                             <div className="canvas-node-img-empty">未绑定图片</div>
                           )}
-                          <Button size="sm" variant="soft" onClick={() => setAssetPickNodeId(node.id)}>
-                            {preview ? "更换素材" : "选择项目素材"}
-                          </Button>
+                          <select
+                            className="select select-compact"
+                            style={{ width: "100%" }}
+                            value={String(node.data.ref_role || "reference")}
+                            onChange={(e) => updateNodeData(node.id, { ref_role: e.target.value })}
+                            title="参考图在下游节点中的角色"
+                          >
+                            <option value="reference">角色：参考图</option>
+                            <option value="first_frame">角色：视频首帧</option>
+                            <option value="last_frame">角色：视频尾帧</option>
+                          </select>
+                          <div className="row" style={{ gap: 6 }}>
+                            <Button size="sm" variant="soft" onClick={() => setAssetPickNodeId(node.id)}>
+                              {preview ? "更换素材" : "选择素材"}
+                            </Button>
+                            {preview?.kind === "video" && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                icon={<Film size={12} />}
+                                loading={extractingNodeId === node.id}
+                                onClick={() => void extractLastFrame(node)}
+                              >
+                                抽尾帧
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       )}
 
                       {node.type === "generate" && (
                         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                          {preview && <img src={preview.thumb_url} alt="" className="canvas-node-img" />}
+                          {preview &&
+                            (preview.kind === "video" ? (
+                              <video src={preview.url} poster={preview.thumb_url} controls muted playsInline className="canvas-node-img" />
+                            ) : (
+                              <img src={preview.thumb_url} alt="" className="canvas-node-img" />
+                            ))}
                           <select
                             className="select select-compact"
                             style={{ width: "100%" }}
@@ -582,22 +710,51 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
                               </option>
                             ))}
                           </select>
+                          {cameraPresets.length > 0 && (
+                            <select
+                              className="select select-compact"
+                              style={{ width: "100%" }}
+                              value={String(node.data.camera_preset || "")}
+                              onChange={(e) => updateNodeData(node.id, { camera_preset: e.target.value })}
+                              title="影视运镜预设（可选）"
+                            >
+                              <option value="">运镜预设：不指定</option>
+                              {cameraPresets.map((cp) => (
+                                <option key={cp.id} value={cp.id}>
+                                  运镜：{cp.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <input
                             className="input"
                             style={{ height: 28, fontSize: 11.5 }}
                             value={String(node.data.prompt || "")}
                             onChange={(e) => updateNodeData(node.id, { prompt: e.target.value })}
-                            placeholder="补充提示词（自动拼接上游）"
+                            placeholder="补充提示词（支持 @图N[节点名]）"
                           />
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            icon={<Play size={12} />}
-                            loading={isRunning}
-                            onClick={() => void runNode(node)}
-                          >
-                            {isRunning ? "执行中…" : "运行节点"}
-                          </Button>
+                          <div className="row" style={{ gap: 6 }}>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              icon={<Play size={12} />}
+                              loading={isRunning}
+                              onClick={() => void runNode(node)}
+                            >
+                              {isRunning ? "执行中…" : "运行节点"}
+                            </Button>
+                            {preview?.kind === "video" && (
+                              <Button
+                                size="sm"
+                                variant="soft"
+                                icon={<Film size={12} />}
+                                loading={extractingNodeId === node.id}
+                                onClick={() => void extractLastFrame(node)}
+                              >
+                                尾帧接力
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -639,6 +796,57 @@ export default function CanvasPage({ onGoProjects }: { onGoProjects: () => void 
               </button>
             ))}
         </div>
+      </Modal>
+      <Modal
+        open={nameModal.open}
+        title={nameModal.mode === "create" ? "新建画布" : "重命名画布"}
+        onClose={() => setNameModal((cur) => ({ ...cur, open: false }))}
+        width={420}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNameModal((cur) => ({ ...cur, open: false }))}>
+              取消
+            </Button>
+            <Button variant="primary" loading={nameBusy} onClick={() => void submitCanvasName()}>
+              {nameModal.mode === "create" ? "创建" : "保存"}
+            </Button>
+          </>
+        }
+      >
+        <Field label="画布名称">
+          <input
+            className="input"
+            value={nameModal.value}
+            onChange={(event) => setNameModal((cur) => ({ ...cur, value: event.target.value }))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void submitCanvasName();
+            }}
+            placeholder="例如：分镜方案 A"
+            autoFocus
+          />
+        </Field>
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        title={`删除画布「${board?.name ?? ""}」`}
+        subtitle="将删除该画布上的所有节点与连线布局；已生成的图片与视频素材会继续保留在项目作品中。"
+        onClose={() => setDeleteOpen(false)}
+        width={440}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button variant="danger" loading={deleting} icon={<Trash2 size={14} />} onClick={() => void confirmDeleteCanvas()}>
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          确定要永久删除当前画布吗？此操作无法撤销。
+        </p>
       </Modal>
     </>
   );

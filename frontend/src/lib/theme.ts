@@ -23,7 +23,7 @@ export function applyTheme(mode: ThemeMode): ResolvedTheme {
   root.dataset.theme = resolved;
   root.style.colorScheme = resolved;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", resolved === "light" ? "#f4f3ee" : "#08090b");
+  if (meta) meta.setAttribute("content", resolved === "light" ? "#f4f6f9" : "#0b0d12");
   return resolved;
 }
 

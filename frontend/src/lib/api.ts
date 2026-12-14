@@ -5,6 +5,7 @@ import type {
   AssetRef,
   AuthStatus,
   AuthUser,
+  CameraMovePreset,
   CanvasBoard,
   CanvasEdge,
   CanvasNode,
@@ -22,6 +23,8 @@ import type {
   Modality,
   Price,
   Project,
+  ProjectEntity,
+  ProjectEntityKind,
   ProjectFolder,
   ProjectList,
   PromptEnhanceResult,
@@ -36,6 +39,7 @@ import type {
   Timeline,
   TimelineTrack,
   UserRole,
+  VoicePreset,
 } from "./types";
 
 export class ApiError extends Error {
@@ -247,10 +251,66 @@ export const api = {
       projectId: string,
       canvasId: string,
       nodeId: string,
-      body: { model_id?: string; aspect_ratio?: string; resolution?: string } = {},
+      body: { model_id?: string; aspect_ratio?: string; resolution?: string; camera_preset?: string } = {},
     ) =>
       request<{ job_id: string; node_id: string; prompt: string; ref_count: number }>(
         `/api/projects/${projectId}/canvases/${canvasId}/nodes/${nodeId}/run`,
+        json(body),
+      ),
+    extractLastFrame: (projectId: string, canvasId: string, nodeId: string) =>
+      request<{ asset: Asset; node: CanvasNode; canvas: CanvasBoard }>(
+        `/api/projects/${projectId}/canvases/${canvasId}/nodes/${nodeId}/extract-last-frame`,
+        { method: "POST" },
+      ),
+  },
+
+  entities: {
+    list: (projectId: string, kind = "") => {
+      const q = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+      return request<{ items: ProjectEntity[] }>(`/api/projects/${projectId}/entities${q}`);
+    },
+    create: (
+      projectId: string,
+      body: {
+        kind: ProjectEntityKind;
+        name: string;
+        summary?: string;
+        appearance?: string;
+        voice_id?: string;
+        voice_name?: string;
+        voice_speed?: number;
+        primary_asset_id?: string | null;
+        sheet_asset_id?: string | null;
+      },
+    ) => request<ProjectEntity>(`/api/projects/${projectId}/entities`, json(body)),
+    patch: (
+      projectId: string,
+      entityId: string,
+      body: {
+        name?: string;
+        summary?: string;
+        appearance?: string;
+        voice_id?: string;
+        voice_name?: string;
+        voice_speed?: number;
+        primary_asset_id?: string | null;
+        sheet_asset_id?: string | null;
+      },
+    ) => request<ProjectEntity>(`/api/projects/${projectId}/entities/${entityId}`, patch(body)),
+    remove: (projectId: string, entityId: string) =>
+      request<{ ok: boolean }>(`/api/projects/${projectId}/entities/${entityId}`, { method: "DELETE" }),
+    extract: (projectId: string, body: { text?: string; use_llm?: boolean } = {}) =>
+      request<{ source: string; note: string | null; created: number; updated: number; items: ProjectEntity[] }>(
+        `/api/projects/${projectId}/entities/extract`,
+        json(body),
+      ),
+    generate: (
+      projectId: string,
+      entityId: string,
+      body: { model_id: string; mode?: "primary" | "sheet"; style?: string; aspect_ratio?: string; extra_prompt?: string },
+    ) =>
+      request<GenerateResult & { entity_id: string; slot: string }>(
+        `/api/projects/${projectId}/entities/${entityId}/generate`,
         json(body),
       ),
   },
@@ -310,7 +370,10 @@ export const api = {
         dialogue?: string;
         notes?: string;
         ref_asset_ids?: string[];
+        entity_ids?: string[];
         hero_asset_id?: string | null;
+        audio_asset_id?: string | null;
+        last_frame_asset_id?: string | null;
         sort_order?: number;
       },
     ) => request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}`, patch(body)),
@@ -321,7 +384,7 @@ export const api = {
     bindAsset: (
       projectId: string,
       shotId: string,
-      body: { asset_id: string; role?: "keyframe" | "video" | "candidate"; set_hero?: boolean },
+      body: { asset_id: string; role?: "keyframe" | "video" | "candidate" | "audio" | "last_frame"; set_hero?: boolean },
     ) => request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}/assets`, json(body)),
     unbindAsset: (projectId: string, shotId: string, assetId: string) =>
       request<StoryboardShot>(`/api/projects/${projectId}/shots/${shotId}/assets/${assetId}`, {
@@ -338,11 +401,57 @@ export const api = {
         resolution?: string;
         duration?: number;
         use_hero_as_first_frame?: boolean;
+        use_last_frame?: boolean;
         style?: string;
       },
     ) =>
       request<GenerateResult & { shot_id: string }>(
         `/api/projects/${projectId}/shots/${shotId}/generate`,
+        json(body),
+      ),
+    aiPlanScene: (
+      projectId: string,
+      sceneId: string,
+      body: { mode?: "image_prompts" | "video_prompts"; style?: string; use_llm?: boolean; apply?: boolean } = {},
+    ) =>
+      request<{ source: string; note: string | null; updated_count: number; storyboard: StoryboardData }>(
+        `/api/projects/${projectId}/scenes/${sceneId}/ai-plan`,
+        json(body),
+      ),
+    generateGrid: (
+      projectId: string,
+      sceneId: string,
+      body: { model_id: string; layout?: "2x2" | "3x3"; shot_ids?: string[]; style?: string; aspect_ratio?: string; resolution?: string },
+    ) =>
+      request<{ job_id: string; layout: string; shot_ids: string[] }>(
+        `/api/projects/${projectId}/scenes/${sceneId}/generate-grid`,
+        json(body),
+      ),
+    splitGridToShots: (
+      projectId: string,
+      sceneId: string,
+      body: { asset_id: string; rows: number; columns: number; shot_ids: string[] },
+    ) =>
+      request<{ bound: { shot_id: string; asset_id: string }[]; storyboard: StoryboardData }>(
+        `/api/projects/${projectId}/scenes/${sceneId}/split-grid-to-shots`,
+        json(body),
+      ),
+    dubShot: (
+      projectId: string,
+      shotId: string,
+      body: { model_id: string; voice?: string; speed?: number; text?: string },
+    ) =>
+      request<{ job_id: string; shot_id: string; speaker: string; voice: string; speed: number; text: string }>(
+        `/api/projects/${projectId}/shots/${shotId}/dub`,
+        json(body),
+      ),
+    dubScene: (
+      projectId: string,
+      sceneId: string,
+      body: { model_id: string; default_voice?: string; speed?: number; overwrite?: boolean },
+    ) =>
+      request<{ queued: { job_id: string; shot_id: string; voice: string }[]; skipped: number }>(
+        `/api/projects/${projectId}/scenes/${sceneId}/dub`,
         json(body),
       ),
   },
@@ -395,6 +504,8 @@ export const api = {
       "/api/prompt/compile",
       json(body),
     ),
+  cameraPresets: () =>
+    request<{ camera_presets: CameraMovePreset[]; voices: VoicePreset[] }>("/api/prompts/camera-presets"),
 
   jobs: {
     list: (
@@ -554,6 +665,8 @@ export const api = {
       category?: string;
       facets?: string[];
       exclude?: string[];
+      gender?: string;
+      match_id?: string;
     } = {}) => {
       const query = new URLSearchParams();
       Object.entries(params).forEach(([key, value]) => {

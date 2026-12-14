@@ -107,6 +107,8 @@ def random_library(
     category: str = Query(default="", max_length=120),
     facet: list[str] = Query(default=[]),
     exclude: str = Query(default="", max_length=500),
+    gender: str = Query(default="", max_length=20),
+    match_id: str = Query(default="", max_length=80),
     conn: sqlite3.Connection = Depends(get_conn),
 ):
     item = library.random_item(
@@ -116,6 +118,8 @@ def random_library(
         category=category,
         facets=_pairs(facet),
         exclude=[value for value in exclude.split(",") if value],
+        gender=gender,
+        match_id=match_id,
         include_nsfw=_include_nsfw(conn),
     )
     if not item:

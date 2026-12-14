@@ -61,10 +61,11 @@ def make_model(
     return model_id
 
 
-def test_prompt_recipe_orders_roles_and_marks_mapping():
+def test_prompt_recipe_preserves_ref_order_and_marks_mapping():
     result = prompt.compile_recipe(
         {
             "refs": [
+                {"role": "pose", "title": "站立"},
                 {"role": "costume", "title": "风衣"},
                 {"role": "character", "title": "短发"},
             ],
@@ -74,9 +75,12 @@ def test_prompt_recipe_orders_roles_and_marks_mapping():
         }
     )
     text = result["prompt"]
-    assert "图1 = 人物外貌" in text
-    assert "图2 = 服装造型" in text
+    assert "参考图对应关系：图1 = 姿势构图、图2 = 服装造型、图3 = 人物外貌。" in text
+    assert "以图3的人物为准" in text
     assert "让同一个人物穿上图2" in text
+    assert "参考图1的肢体姿态" in text
+    assert [item["role"] for item in result["refs"]] == ["pose", "costume", "character"]
+    assert [item["index"] for item in result["refs"]] == [1, 2, 3]
     assert "雨夜天台" in text
     assert "电影" in text
     assert result["negative"]
@@ -175,4 +179,35 @@ def test_library_folder_import(tmp_path: Path):
         assert path.exists()
     again = library.import_folder(str(tmp_path / "set"), kind="pose")
     assert again["added"] == 0
+
+
+def test_library_random_unifies_gender_and_excludes_couple():
+    with db.connect() as conn:
+        now = db.now()
+        entries = [
+            ("pose-m", "pose", "男性跑步", "男性结构线稿 / 站姿", {"tags": ["男性"], "source_repo": "hongye007/open-pose-costume"}),
+            ("pose-f", "pose", "侧坐托腮", "全身单人・标准系 / 坐姿", {"series": "全身单人・标准系", "source_repo": "anhao/ai-pose-gallery-zh"}),
+            ("pose-c", "pose", "双人拥抱", "双人缠绵 / 拥抱", {"series": "双人缠绵", "source_repo": "anhao/ai-pose-gallery-zh"}),
+            ("costume-m", "costume", "民国 · 长衫", "中国历代", {"source_repo": "anhao/ai-pose-gallery-zh"}),
+            ("costume-f", "costume", "明 · 披风", "中国历代", {"source_repo": "anhao/ai-pose-gallery-zh"}),
+            ("portrait-m", "portrait", "男性 · 清爽短发", "正脸参考 / 短发", {"tags": ["男性"], "source_repo": "hongye007/open-pose-costume"}),
+            ("portrait-f", "portrait", "中发・标准款", "正脸参考 / 中发", {"source_repo": "anhao/ai-pose-gallery-zh"}),
+        ]
+        for item_id, kind, title, cat_path, meta in entries:
+            conn.execute(
+                "INSERT INTO library_items(id, source, kind, title, category_path, image_path, meta, created_at) "
+                "VALUES (?, 'test', ?, ?, ?, ?, ?, ?)",
+                (item_id, kind, title, cat_path, f"{item_id}.png", db.dumps(meta), now),
+            )
+        conn.execute("INSERT INTO library_facets(item_id, field, value, level) VALUES ('costume-m', '单品', '男装', 3)")
+        conn.execute("INSERT INTO library_facets(item_id, field, value, level) VALUES ('costume-f', '单品', '女装', 3)")
+
+        for _ in range(15):
+            assert library.random_item(conn, kind="pose", gender="female")["id"] == "pose-f"
+            assert library.random_item(conn, kind="pose", gender="male")["id"] == "pose-m"
+            assert library.random_item(conn, kind="costume", match_id="portrait-m")["id"] == "costume-m"
+            assert library.random_item(conn, kind="costume", match_id="portrait-f")["id"] == "costume-f"
+            assert library.random_item(conn, kind="pose", match_id="portrait-f")["id"] == "pose-f"
+            assert library.random_item(conn, kind="pose", match_id="portrait-m")["id"] == "pose-m"
+
 

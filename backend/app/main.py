@@ -12,13 +12,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import config, db
-from .api import assets, auth, canvases, channels, generate, jobs, library, mcp, models, projects, prompts, storyboard, subtitles, system, timelines
+from .api import assets, auth, canvases, channels, entities, generate, jobs, library, mcp, models, projects, prompts, storyboard, subtitles, system, timelines
 from .core import auth as auth_core
 from .core import library as library_core
 from .core import worker
 from .errors import AppError
 from .providers import catalog as protocol_catalog
-from .seed import seed_if_empty, seed_pollinations, seed_prompts
+from .seed import seed_if_empty, seed_mock_tts, seed_pollinations, seed_prompts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("oneframe")
@@ -32,6 +32,7 @@ async def lifespan(app: FastAPI):
     db.init_db()
     with db.connect() as conn:
         seed_if_empty(conn)
+        seed_mock_tts(conn)
         seed_pollinations(conn)
         seed_prompts(conn)
         variants = library_core.ensure_variants(conn)
@@ -85,7 +86,7 @@ async def app_error_handler(_request: Request, exc: AppError):
     )
 
 
-for module in (auth, channels, models, projects, storyboard, timelines, canvases, mcp, generate, jobs, assets, subtitles, library, prompts, system):
+for module in (auth, channels, models, projects, entities, storyboard, timelines, canvases, mcp, generate, jobs, assets, subtitles, library, prompts, system):
     app.include_router(module.router)
 
 

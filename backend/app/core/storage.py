@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
+import wave
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -385,7 +386,12 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
     mime = mime or sniff_mime(data)
     if kind == "image" and not mime.startswith("image/"):
         mime = sniff_mime(data, "image/png")
-    ext = IMAGE_EXTS.get(mime) or (".mp4" if kind == "video" else ".png")
+    elif kind == "audio" and not mime.startswith("audio/"):
+        mime = sniff_mime(data, "audio/mpeg")
+    if kind == "audio":
+        ext = AUDIO_EXTS.get(mime) or ".mp3"
+    else:
+        ext = IMAGE_EXTS.get(mime) or (".mp4" if kind == "video" else ".png")
     folder = _month_dir(config.MEDIA_DIR)
     digest = hashlib.sha256(data).hexdigest()[:16]
     path = folder / f"{datetime.now(UTC):%d}-{digest}-{uuid.uuid4().hex[:6]}{ext}"
@@ -408,6 +414,17 @@ def save_output(data: bytes, kind: str, mime: str | None = None) -> dict[str, An
                 record["thumb_path"] = _save_image_thumb(image, path).relative_to(config.DATA_DIR).as_posix()
         except Exception:  # pragma: no cover - defensive for exotic formats
             pass
+    elif kind == "audio" or mime.startswith("audio/"):
+        info = probe_audio(path)
+        if info.get("duration_ms"):
+            record["duration_ms"] = info["duration_ms"]
+        elif ext == ".wav":
+            try:
+                with wave.open(io.BytesIO(data), "rb") as wf:
+                    rate = wf.getframerate() or 16000
+                    record["duration_ms"] = max(100, int(wf.getnframes() * 1000 / rate))
+            except Exception:
+                pass
     else:
         info = probe_video(path)
         record.update({k: v for k, v in info.items() if v})

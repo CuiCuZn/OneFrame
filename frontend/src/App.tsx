@@ -172,7 +172,7 @@ export default function App() {
                 onClick={() => navigate(item.id)}
                 aria-current={route === item.id}
               >
-                <Icon size={20} strokeWidth={1.7} />
+                <Icon size={18} strokeWidth={1.75} />
                 <span>{item.label}</span>
                 {item.id === "studio" && active > 0 && <i className="rail-badge">{active}</i>}
               </button>
@@ -197,7 +197,6 @@ export default function App() {
             <span>一格</span>
             <i>/</i>
             <strong>{meta.label}</strong>
-            <em>{meta.hint}</em>
           </div>
           <div className="top-actions">
             {projects.length > 0 && (
@@ -262,9 +261,16 @@ export default function App() {
                 </button>
               </span>
             )}
-            <Button variant="primary" size="sm" icon={<Sparkles size={15} />} onClick={() => navigate("studio")}>
-              开始创作
-            </Button>
+            {route !== "studio" && (
+              <Button
+                variant="soft"
+                size="sm"
+                icon={<Sparkles size={14} style={{ color: "var(--accent)" }} />}
+                onClick={() => navigate("studio")}
+              >
+                开始创作
+              </Button>
+            )}
           </div>
         </header>
 

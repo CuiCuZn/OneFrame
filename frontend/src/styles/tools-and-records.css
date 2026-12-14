@@ -141,10 +141,10 @@
   gap: 9px;
   max-width: 560px;
   padding: 10px 15px;
-  border-radius: 11px;
+  border-radius: 10px;
   border: 1px solid var(--line-strong);
   background: var(--toast-bg);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow);
   font-size: 12.5px;
   color: var(--text-2);
   text-align: left;
@@ -164,7 +164,7 @@
 }
 
 .toast-error {
-  border-color: rgba(255, 111, 111, 0.3);
+  border-color: var(--err-line);
 }
 .toast-error .toast-dot {
   background: var(--err);
@@ -186,11 +186,11 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
-  border-radius: 13px;
-  border: 1px solid rgba(255, 122, 69, 0.24);
-  background: linear-gradient(90deg, rgba(255, 122, 69, 0.1), rgba(255, 122, 69, 0.02));
-  margin-bottom: 18px;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  margin-bottom: 12px;
 }
 
 .banner strong {
@@ -224,7 +224,7 @@
 .drop-zone:hover,
 .drop-zone.is-over {
   border-color: var(--accent-line);
-  background: rgba(255, 122, 69, 0.05);
+  background: var(--accent-soft);
   color: var(--accent-2);
 }
 
@@ -292,6 +292,8 @@
 }
 
 .ref-role {
+  -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
   font-size: 11.5px;
   font-weight: 550;
@@ -346,12 +348,12 @@
   padding: 3px 9px;
   border-radius: 99px;
   font-size: 11px;
-  background: rgba(15, 17, 21, 0.82);
+  background: var(--toast-bg);
   backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   color: var(--text-2);
   pointer-events: none;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  box-shadow: var(--panel-shadow);
 }
 
 .picker-item {
@@ -417,7 +419,7 @@
   aspect-ratio: 3 / 4;
   object-fit: cover;
   display: block;
-  background: #0b0d10;
+  background: var(--thumb-bg);
 }
 
 .picker-item span {
@@ -479,8 +481,34 @@
 
 /* ── generation records ───────────────────────────────────── */
 
-.records {
+.records-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   overflow: hidden;
+}
+
+.records {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.records-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.records-foot {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 2px 0;
 }
 
 .record-row {

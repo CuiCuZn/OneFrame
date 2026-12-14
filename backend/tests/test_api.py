@@ -67,7 +67,8 @@ def test_prompt_compile_endpoint():
                 "language": "zh",
             },
         ).json()
-        assert "图1 = 人物外貌" in result["prompt"]
+        assert "图1 = 姿势构图" in result["prompt"]
+        assert "图2 = 人物外貌" in result["prompt"]
         assert "教室" in result["prompt"]
 
 

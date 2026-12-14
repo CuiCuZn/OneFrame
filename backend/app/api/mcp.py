@@ -13,13 +13,14 @@ from .. import config, db
 from ..core import library as library_core
 from ..errors import AppError
 from . import assets as assets_api
+from . import entities as entities_api
 from . import generate as generate_api
 from . import jobs as jobs_api
 from . import models as models_api
 from . import projects as projects_api
 from . import storyboard as storyboard_api
 from .deps import get_conn
-from .schemas import GenerateIn, ProjectIn, StoryImportIn
+from .schemas import EntityExtractIn, GenerateIn, ProjectIn, StoryImportIn
 
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
@@ -32,7 +33,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "modality": {"type": "string", "enum": ["image", "video", ""], "description": "可选按模态过滤"},
+                "modality": {"type": "string", "enum": ["image", "video", "audio", ""], "description": "可选按模态过滤"},
             },
         },
     },
@@ -127,6 +128,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "oneframe_list_entities",
+        "description": "列出指定项目的 RPS 角色、场景与道具资产库（含绑定定妆图与音色）。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["character", "scene", "prop", ""]},
+            },
+        },
+    },
+    {
+        "name": "oneframe_extract_entities",
+        "description": "从项目剧本或指定文本中自动提取去重的角色、场景与道具资产。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "string"},
+                "text": {"type": "string"},
+                "use_llm": {"type": "boolean", "default": False},
+            },
+        },
+    },
 ]
 
 
@@ -199,6 +225,22 @@ def _execute_tool(conn: sqlite3.Connection, name: str, args: dict[str, Any]) -> 
             auto_shots=bool(args.get("auto_shots", True)),
         )
         return storyboard_api.import_storyboard(str(args.get("project_id") or ""), payload, conn=conn)
+
+    if name == "oneframe_list_entities":
+        return entities_api.list_entities(
+            str(args.get("project_id") or ""),
+            kind=str(args.get("kind") or ""),
+            conn=conn,
+        )
+
+    if name == "oneframe_extract_entities":
+        payload = EntityExtractIn(
+            text=str(args.get("text") or ""),
+            use_llm=bool(args.get("use_llm", False)),
+        )
+        return asyncio.run(
+            entities_api.extract_project_entities(str(args.get("project_id") or ""), payload, conn=conn)
+        )
 
     raise KeyError(f"Unknown MCP tool: {name}")
 

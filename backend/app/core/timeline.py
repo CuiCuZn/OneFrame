@@ -83,11 +83,22 @@ def build_tracks_from_storyboard(conn: sqlite3.Connection, project_id: str) -> l
         (project_id,),
     )
     video_clips: list[dict[str, Any]] = []
+    audio_clips: list[dict[str, Any]] = []
     sub_clips: list[dict[str, Any]] = []
     cursor = 0
     for shot in shots:
         dur = max(500, int(shot.get("duration_ms") or 4000))
         hero_id = shot.get("hero_asset_id")
+        audio_id = shot.get("audio_asset_id")
+        audio_asset = (
+            db.one(conn, "SELECT id, kind, duration_ms FROM assets WHERE id = ?", (audio_id,))
+            if audio_id
+            else None
+        )
+        if audio_asset and audio_asset["kind"] == "audio" and audio_asset.get("duration_ms"):
+            audio_dur = int(audio_asset["duration_ms"])
+            if audio_dur > dur:
+                dur = audio_dur
         if hero_id:
             asset = db.one(conn, "SELECT id, kind, duration_ms FROM assets WHERE id = ?", (hero_id,))
             if asset and asset["kind"] in ("image", "video"):
@@ -106,6 +117,21 @@ def build_tracks_from_storyboard(conn: sqlite3.Connection, project_id: str) -> l
                         "text": "",
                     }
                 )
+        if audio_asset and audio_asset["kind"] == "audio":
+            a_dur = int(audio_asset.get("duration_ms") or dur)
+            audio_clips.append(
+                {
+                    "id": db.new_id()[:10],
+                    "asset_id": audio_asset["id"],
+                    "shot_id": shot["id"],
+                    "label": f"S{shot['scene_no']}-#{shot['shot_no']} 配音",
+                    "start_ms": cursor,
+                    "duration_ms": max(300, min(dur, a_dur) if a_dur > 0 else dur),
+                    "trim_start_ms": 0,
+                    "volume": 1.0,
+                    "text": "",
+                }
+            )
         dialogue = (shot.get("dialogue") or "").strip()
         if dialogue:
             sub_clips.append(
@@ -125,7 +151,7 @@ def build_tracks_from_storyboard(conn: sqlite3.Connection, project_id: str) -> l
 
     return [
         {"id": "v1", "kind": "video", "name": "主画面轨 V1", "muted": False, "clips": video_clips},
-        {"id": "a1", "kind": "audio", "name": "配音 / 音轨 A1", "muted": False, "clips": []},
+        {"id": "a1", "kind": "audio", "name": "配音 / 音轨 A1", "muted": False, "clips": audio_clips},
         {"id": "s1", "kind": "subtitle", "name": "字幕轨 S1", "muted": False, "clips": sub_clips},
     ]
 

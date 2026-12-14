@@ -103,6 +103,49 @@ def test_ssrf_blocks_cgnat_metadata_and_loopback_on_public_urls():
             net.validate_url(metadata_url, allow_private=True, error_cls=Conflict)
 
 
+def test_ssrf_allows_dns_resolved_proxy_fake_ip_but_blocks_literal_and_local_hosts(monkeypatch):
+    # Literal 198.18.x.x URLs remain blocked on public-only checks
+    with pytest.raises(Conflict):
+        net.validate_url("https://198.18.2.5/result.png", allow_private=False, error_cls=Conflict)
+
+    def _fake_getaddrinfo(host, port, *args, **kwargs):
+        if host == "cdn.example.com":
+            return [(2, 1, 0, "", ("198.18.2.5", port))]
+        if host == "mapped.example.com":
+            return [(23, 1, 0, "", ("::ffff:198.18.0.42", port, 0, 0))]
+        if host == "mixed.example.com":
+            return [
+                (2, 1, 0, "", ("198.18.2.5", port)),
+                (2, 1, 0, "", ("127.0.0.1", port)),
+            ]
+        return [(2, 1, 0, "", ("198.18.2.5", port))]
+
+    monkeypatch.setattr(net.socket, "getaddrinfo", _fake_getaddrinfo)
+
+    # Non-local hostnames resolved via TUN Fake-IP DNS (198.18.0.0/15) are allowed
+    assert (
+        net.validate_url("https://cdn.example.com/result.png", allow_private=False, error_cls=Conflict)
+        == "https://cdn.example.com/result.png"
+    )
+    assert (
+        net.validate_url("https://mapped.example.com/result.png", allow_private=False, error_cls=Conflict)
+        == "https://mapped.example.com/result.png"
+    )
+
+    # Local hostnames remain blocked even if DNS were to return a Fake-IP
+    for local_url in (
+        "http://localhost/a.png",
+        "http://sub.localhost/a.png",
+        "http://nas.local/a.png",
+    ):
+        with pytest.raises(Conflict):
+            net.validate_url(local_url, allow_private=False, error_cls=Conflict)
+
+    # Mixed DNS responses containing a real private/loopback IP remain blocked
+    with pytest.raises(Conflict):
+        net.validate_url("https://mixed.example.com/a.png", allow_private=False, error_cls=Conflict)
+
+
 @pytest.mark.asyncio
 async def test_data_uri_decoding_and_no_cross_origin_key_leak():
     raw = _png_bytes((20, 200, 90))

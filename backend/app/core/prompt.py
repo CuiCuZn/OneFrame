@@ -7,15 +7,36 @@ models: telling the model *what to copy* and *what not to copy* per image.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 ROLE_LABELS = {
     "character": ("人物外貌", "character identity"),
+    "scene": ("场景空间", "scene location"),
+    "prop": ("关键道具", "key prop"),
     "costume": ("服装造型", "costume"),
     "pose": ("姿势构图", "pose and framing"),
     "style": ("画面风格", "visual style"),
+    "first_frame": ("视频首帧", "first frame"),
+    "last_frame": ("视频尾帧", "last frame"),
     "reference": ("参考图", "reference"),
 }
+
+CAMERA_MOVE_PRESETS: list[dict[str, str]] = [
+    {"id": "static", "name": "固定构图", "category": "基础", "zh": "固定机位稳定构图，主体自然微动", "en": "locked-off static camera, subtle subject motion"},
+    {"id": "dolly_in", "name": "缓慢推镜", "category": "推拉", "zh": "镜头平稳缓慢向前推进至主体近景，增强情绪张力", "en": "slow smooth dolly in toward the subject"},
+    {"id": "dolly_out", "name": "缓慢拉镜", "category": "推拉", "zh": "镜头平稳向后拉远，逐步揭示完整环境与空间关系", "en": "slow smooth dolly out revealing the full environment"},
+    {"id": "pan_lr", "name": "水平横摇", "category": "摇移", "zh": "机位平稳水平横摇扫过场景，顺滑引导视线", "en": "smooth horizontal pan across the scene"},
+    {"id": "tracking", "name": "跟拍追踪", "category": "运动", "zh": "手持稳定器平缓跟拍主体移动，保持人物在视觉中心", "en": "smooth gimbal tracking shot following the moving subject"},
+    {"id": "orbit", "name": "环绕推轨", "category": "运动", "zh": "镜头围绕主体做 180 度弧形环绕推轨，凸显空间立体感", "en": "cinematic orbital arc camera move around the subject"},
+    {"id": "crane_down", "name": "航拍俯冲", "category": "升降", "zh": "高空航拍视角流畅俯冲下降，切入地面主体视角", "en": "aerial drone crane down descending smoothly onto the subject"},
+    {"id": "low_tilt_up", "name": "低机位仰摇", "category": "升降", "zh": "低角度仰拍缓慢向上摇镜，塑造人物压迫感与气场", "en": "low-angle slow tilt up emphasizing monumental presence"},
+    {"id": "dolly_zoom", "name": "希区柯克变焦", "category": "风格", "zh": "滑动变焦（希区柯克变焦），主体大小不变而背景空间剧烈拉伸", "en": "dolly zoom vertigo effect warping background perspective"},
+    {"id": "handheld", "name": "手持纪实", "category": "风格", "zh": "轻微呼吸感手持镜头近距离跟随，增强临场真实感", "en": "intimate handheld documentary camera with subtle breathing motion"},
+    {"id": "fpv_through", "name": "一镜到底穿越", "category": "运动", "zh": "流畅一镜到底向前穿梭过前景遮挡物，自然过渡至核心画面", "en": "continuous one-take fly-through passing foreground elements"},
+    {"id": "macro_slow", "name": "微距升格", "category": "特写", "zh": "微距特写慢动作升格，捕捉飞溅水滴、飘浮尘埃与细微神情", "en": "macro close-up in cinematic slow motion capturing fine details"},
+]
+CAMERA_PRESET_BY_ID = {item["id"]: item for item in CAMERA_MOVE_PRESETS}
 
 STYLE_PRESETS: list[dict[str, Any]] = [
     {
@@ -128,10 +149,9 @@ def compile_recipe(payload: dict[str, Any]) -> dict[str, Any]:
     """
 
     language = "en" if payload.get("language") == "en" else "zh"
+    # Preserve the exact reference order from the composer so 图1/图2/图3 match
+    # both the UI cards and the image array dispatched to upstream providers.
     refs = [ref for ref in payload.get("refs", []) if isinstance(ref, dict) and ref.get("role")]
-    ordered_roles = ["character", "costume", "pose", "style", "reference"]
-    role_rank = {role: idx for idx, role in enumerate(ordered_roles)}
-    refs = sorted(refs, key=lambda ref: role_rank.get(str(ref.get("role", "reference")), len(role_rank)))
     style = STYLE_BY_ID.get(payload.get("style", "none"), STYLE_BY_ID["none"])
     extra = str(payload.get("extra") or "").strip()
     subject = str(payload.get("subject") or "").strip()
@@ -244,3 +264,97 @@ def compile_recipe(payload: dict[str, Any]) -> dict[str, Any]:
 
 def style_catalog() -> list[dict[str, Any]]:
     return STYLE_PRESETS
+
+
+def camera_preset_catalog() -> list[dict[str, str]]:
+    return CAMERA_MOVE_PRESETS
+
+
+_AT_REF_RE = re.compile(r"(?:@图片?\d*\s*)?\[([^\[\]\n]{1,60})\]")
+_EXISTING_MAPPING_RE = re.compile(r"\n*---参考图映射---[\s\S]*$", re.M)
+
+
+def resolve_at_refs(
+    prompt_text: str,
+    refs: list[dict[str, Any]],
+    *,
+    first_frame_mode: bool = False,
+) -> dict[str, Any]:
+    """Deterministically normalize ``@图N[完整名称]`` placeholders against ordered refs.
+
+    - Deduplicates references by (asset_id or library_id or name, role).
+    - Keeps ``first_frame`` at slot 1 when ``first_frame_mode=True`` and ``last_frame`` at the tail.
+    - Rewrites every matching ``@图X[名称]`` / ``@图片X[名称]`` / ``[名称]`` into consecutive
+      ``@图N[名称]`` matching the final dispatched ref array.
+    - Appends a deterministic ``---参考图映射---`` block so the LLM never invents URLs or numbers.
+    """
+
+    base_prompt = _EXISTING_MAPPING_RE.sub("", (prompt_text or "").strip()).strip()
+    if not refs:
+        return {"prompt": base_prompt, "refs": [], "mapping": []}
+
+    deduped: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    first_frames: list[dict[str, Any]] = []
+    last_frames: list[dict[str, Any]] = []
+    middle: list[dict[str, Any]] = []
+
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        role = str(ref.get("role") or "reference")
+        ident = str(ref.get("asset_id") or ref.get("library_id") or ref.get("name") or "").strip()
+        if not ident:
+            continue
+        key = (ident, "frame" if role in ("first_frame", "last_frame") else "ref")
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        item = {**ref, "role": role, "name": str(ref.get("name") or _label(role, "zh")).strip()}
+        if role == "first_frame":
+            first_frames.append(item)
+        elif role == "last_frame":
+            last_frames.append(item)
+        else:
+            middle.append(item)
+
+    if first_frame_mode:
+        deduped = [*first_frames, *middle, *last_frames]
+    else:
+        deduped = [*first_frames, *middle, *last_frames]
+
+    # Map normalized name -> 1-based slot index (skipping first_frame for character name collision
+    # when first_frame_mode=True so character assets don't misbind onto the first-frame slot).
+    name_to_idx: dict[str, int] = {}
+    for idx, item in enumerate(deduped, start=1):
+        if first_frame_mode and item["role"] == "first_frame":
+            continue
+        nm = item["name"]
+        if nm and nm not in name_to_idx:
+            name_to_idx[nm] = idx
+
+    def _replace(match: re.Match[str]) -> str:
+        name = match.group(1).strip()
+        if name in name_to_idx:
+            return f"@图{name_to_idx[name]}[{name}]"
+        return match.group(0)
+
+    rewritten = _AT_REF_RE.sub(_replace, base_prompt)
+
+    mapping_lines: list[str] = []
+    mapping: list[dict[str, Any]] = []
+    for idx, item in enumerate(deduped, start=1):
+        role = item["role"]
+        role_zh = _label(role, "zh")
+        name = item["name"]
+        if first_frame_mode and role == "first_frame":
+            desc = f"图{idx} = {role_zh}（起始首帧，已承载构图与角色初始外观，请自然承接运动）"
+        elif role == "last_frame":
+            desc = f"图{idx} = {role_zh}（目标尾帧，镜头运动平滑过渡至该构图）"
+        else:
+            desc = f"图{idx} = {role_zh}：{name}"
+        mapping_lines.append(desc)
+        mapping.append({"index": idx, "role": role, "name": name, "asset_id": item.get("asset_id")})
+
+    final_prompt = f"{rewritten}\n\n---参考图映射---\n" + "\n".join(mapping_lines) if rewritten else "\n".join(mapping_lines)
+    return {"prompt": final_prompt.strip(), "refs": deduped, "mapping": mapping}

@@ -9,6 +9,7 @@ export interface RefSlot {
   library_id?: string;
   variant?: "base" | "depth";
   group_key?: string;
+  gender?: string;
 }
 
 export const ROLE_ORDER = ["character", "costume", "pose", "style", "reference"];

@@ -3,26 +3,40 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Box,
   Check,
   Clapperboard,
   Download,
   FileUp,
   Film,
+  Grid2x2,
+  Headphones,
   Image as ImageIcon,
   Images,
   Loader2,
+  MapPin,
+  Mic,
   Pencil,
   Plus,
   Sparkles,
   Trash2,
+  UserRound,
   Video,
   Wand2,
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useInterval } from "../lib/hooks";
 import { useStore } from "../lib/store";
-import type { Asset, StoryboardData, StoryboardShot, StoryScene } from "../lib/types";
-import { Badge, Button, EmptyState, Field, IconButton, Modal, PageHead } from "../components/ui";
+import type {
+  Asset,
+  ProjectEntity,
+  ProjectEntityKind,
+  StoryboardData,
+  StoryboardShot,
+  StoryScene,
+  VoicePreset,
+} from "../lib/types";
+import { Badge, Button, Chip, EmptyState, Field, IconButton, Modal } from "../components/ui";
 
 function fmtSeconds(ms: number): string {
   const sec = Math.max(0, ms) / 1000;
@@ -58,12 +72,20 @@ export default function Director({
   const [activeSceneId, setActiveSceneId] = useState("");
   const [imageModelId, setImageModelId] = useState("");
   const [videoModelId, setVideoModelId] = useState("");
+  const [audioModelId, setAudioModelId] = useState("");
   const [aspectRatio, setAspectRatio] = useState("16:9");
 
   const [importOpen, setImportOpen] = useState(false);
   const [sceneModal, setSceneModal] = useState<{ open: boolean; scene?: StoryScene }>({ open: false });
+  const [entityModal, setEntityModal] = useState<{ open: boolean; entity?: ProjectEntity }>({ open: false });
+  const [entityKindFilter, setEntityKindFilter] = useState<"" | ProjectEntityKind>("");
+  const [entitiesOpen, setEntitiesOpen] = useState(true);
+  const [extractingEntities, setExtractingEntities] = useState(false);
+  const [planningScene, setPlanningScene] = useState(false);
+  const [dubbingScene, setDubbingScene] = useState(false);
+  const [voices, setVoices] = useState<VoicePreset[]>([]);
   const [pickerShot, setPickerShot] = useState<StoryboardShot | null>(null);
-  const [pendingJobs, setPendingJobs] = useState<Record<string, string>>({}); // shotId -> jobId
+  const [pendingJobs, setPendingJobs] = useState<Record<string, string>>({}); // targetKey -> jobId
 
   const imageModels = useMemo(
     () => models.filter((m) => m.modality === "image" && m.available),
@@ -73,6 +95,14 @@ export default function Director({
     () => models.filter((m) => m.modality === "video" && m.available),
     [models],
   );
+  const audioModels = useMemo(
+    () => models.filter((m) => m.modality === "audio" && m.available),
+    [models],
+  );
+
+  useEffect(() => {
+    api.cameraPresets().then((res) => setVoices(res.voices)).catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!imageModelId && imageModels[0]) setImageModelId(imageModels[0].id);
@@ -81,6 +111,10 @@ export default function Director({
   useEffect(() => {
     if (!videoModelId && videoModels[0]) setVideoModelId(videoModels[0].id);
   }, [videoModelId, videoModels]);
+
+  useEffect(() => {
+    if (!audioModelId && audioModels[0]) setAudioModelId(audioModels[0].id);
+  }, [audioModelId, audioModels]);
 
   const loadBoard = useCallback(
     async (silent = false) => {
@@ -225,7 +259,7 @@ export default function Director({
     }
   };
 
-  const generateShot = async (shot: StoryboardShot, modality: "image" | "video") => {
+  const generateShot = async (shot: StoryboardShot, modality: "image" | "video", useLastFrame = false) => {
     if (!resolvedProjectId) return;
     const modelId = modality === "image" ? imageModelId : videoModelId;
     if (!modelId) {
@@ -242,6 +276,7 @@ export default function Director({
         model_id: modelId,
         aspect_ratio: aspectRatio,
         use_hero_as_first_frame: modality === "video",
+        use_last_frame: modality === "video" && useLastFrame && Boolean(shot.last_frame_asset_id),
       });
       setPendingJobs((current) => ({ ...current, [shot.id]: res.job_id }));
       void refreshActiveJobs();
@@ -251,6 +286,136 @@ export default function Director({
       );
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "提交生成失败", "error");
+    }
+  };
+
+  const dubShot = async (shot: StoryboardShot) => {
+    if (!resolvedProjectId) return;
+    if (!audioModelId) {
+      toast("没有可用的配音模型，请先在「模型与密钥」接入 TTS 或使用离线演示配音", "error");
+      return;
+    }
+    try {
+      const res = await api.storyboard.dubShot(resolvedProjectId, shot.id, { model_id: audioModelId });
+      setPendingJobs((current) => ({ ...current, [`dub:${shot.id}`]: res.job_id }));
+      void refreshActiveJobs();
+      toast(`已提交配音（音色：${res.voice}${res.speaker ? ` · ${res.speaker}` : ""}）`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "配音提交失败", "error");
+    }
+  };
+
+  const dubActiveScene = async () => {
+    if (!resolvedProjectId || !activeScene) return;
+    if (!audioModelId) {
+      toast("没有可用的配音模型，请先在「模型与密钥」接入 TTS", "error");
+      return;
+    }
+    setDubbingScene(true);
+    try {
+      const res = await api.storyboard.dubScene(resolvedProjectId, activeScene.id, {
+        model_id: audioModelId,
+        overwrite: false,
+      });
+      setPendingJobs((current) => {
+        const next = { ...current };
+        for (const q of res.queued) next[`dub:${q.shot_id}`] = q.job_id;
+        return next;
+      });
+      void refreshActiveJobs();
+      toast(`已批量提交 ${res.queued.length} 条镜头配音任务`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "批量配音失败", "error");
+    } finally {
+      setDubbingScene(false);
+    }
+  };
+
+  const extractProjectEntities = async () => {
+    if (!resolvedProjectId) return;
+    setExtractingEntities(true);
+    try {
+      const res = await api.entities.extract(resolvedProjectId, { use_llm: true });
+      await loadBoard(true);
+      toast(
+        `已提取资产：新增 ${res.created} 项、更新 ${res.updated} 项（${res.source === "llm" ? "AI" : "本地规则"}）`,
+        "success",
+      );
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "提取资产失败", "error");
+    } finally {
+      setExtractingEntities(false);
+    }
+  };
+
+  const generateEntityAsset = async (entity: ProjectEntity, mode: "primary" | "sheet") => {
+    if (!resolvedProjectId) return;
+    if (!imageModelId) {
+      toast("没有可用的图像模型，请先在「模型与密钥」接入", "error");
+      return;
+    }
+    try {
+      const res = await api.entities.generate(resolvedProjectId, entity.id, {
+        model_id: imageModelId,
+        mode,
+      });
+      setPendingJobs((current) => ({ ...current, [`entity:${entity.id}:${mode}`]: res.job_id }));
+      void refreshActiveJobs();
+      toast(`已提交「${entity.name}」${mode === "sheet" ? "设定卡" : "主图"}生成`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "生成实体图失败", "error");
+    }
+  };
+
+  const removeEntity = async (entity: ProjectEntity) => {
+    if (!resolvedProjectId || !window.confirm(`删除资产「${entity.name}」？`)) return;
+    try {
+      await api.entities.remove(resolvedProjectId, entity.id);
+      await loadBoard(true);
+      toast("资产已删除");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除失败", "error");
+    }
+  };
+
+  const runAiPlanScene = async (mode: "image_prompts" | "video_prompts") => {
+    if (!resolvedProjectId || !activeScene) return;
+    setPlanningScene(true);
+    try {
+      const res = await api.storyboard.aiPlanScene(resolvedProjectId, activeScene.id, {
+        mode,
+        use_llm: true,
+        apply: true,
+      });
+      setBoard(res.storyboard);
+      toast(
+        `已完成 ${res.updated_count} 个镜头的${mode === "video_prompts" ? "连贯视频词" : "分镜绘图词"}规划（${res.source === "llm" ? "AI" : "本地规则"}）`,
+        "success",
+      );
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "AI 规划失败", "error");
+    } finally {
+      setPlanningScene(false);
+    }
+  };
+
+  const generateSceneGrid = async (layout: "2x2" | "3x3") => {
+    if (!resolvedProjectId || !activeScene) return;
+    if (!imageModelId) {
+      toast("宫格分镜需要选择一个可用图像模型", "error");
+      return;
+    }
+    try {
+      const res = await api.storyboard.generateGrid(resolvedProjectId, activeScene.id, {
+        model_id: imageModelId,
+        layout,
+        aspect_ratio: aspectRatio,
+      });
+      setPendingJobs((current) => ({ ...current, [`grid:${activeScene.id}`]: res.job_id }));
+      void refreshActiveJobs();
+      toast(`已提交 ${layout} 宫格分镜，出图后将自动切分回填至 ${res.shot_ids.length} 个镜头`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "提交宫格分镜失败", "error");
     }
   };
 
@@ -278,66 +443,62 @@ export default function Director({
 
   if (projects.length === 0) {
     return (
-      <>
-        <PageHead
-          eyebrow="Director · D3"
-          title="导演台 · 剧本与分镜"
-          description="导入 Fountain 剧本或小说大纲，拆解场次与镜头表，并在每个镜头上直接出关键帧、图生视频与挑片。"
+      <div className="panel">
+        <EmptyState
+          icon={<Clapperboard size={22} />}
+          title="先创建一个项目"
+          description="剧本、场次与分镜表均归属于具体项目下管理；请先前往「项目」新建一个短片或企划项目。"
+          action={
+            <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
+              前往新建项目
+            </Button>
+          }
         />
-        <div className="panel">
-          <EmptyState
-            icon={<Clapperboard size={22} />}
-            title="先创建一个项目"
-            description="剧本、场次与分镜表均归属于具体项目下管理；请先前往「项目」新建一个短片或企划项目。"
-            action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
-                前往新建项目
-              </Button>
-            }
-          />
-        </div>
-      </>
+      </div>
     );
   }
 
   return (
     <>
-      <PageHead
-        eyebrow="Director · D3"
-        title="导演台 · 剧本与分镜"
-        description="从故事剧本到场次拆解、镜头语法与一键关键帧/首帧视频生成，统一管理全片分镜。"
-        actions={
-          <>
-            <select
-              className="select select-compact"
-              value={resolvedProjectId}
-              onChange={(event) => setActiveProjectId(event.target.value)}
-              title="切换当前导演台项目"
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  项目：{p.name}
-                </option>
-              ))}
-            </select>
-            <Button variant="ghost" icon={<FileUp size={15} />} onClick={() => setImportOpen(true)}>
-              导入剧本 / 小说
-            </Button>
-            {board && board.scene_count > 0 && (
-              <a className="btn btn-soft" href={api.storyboard.exportFountainUrl(resolvedProjectId)}>
-                <Download size={15} /> 导出 .fountain
-              </a>
-            )}
-            <Button
-              variant="primary"
-              icon={<Plus size={15} />}
-              onClick={() => setSceneModal({ open: true })}
-            >
-              新建场次
-            </Button>
-          </>
-        }
-      />
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          <select
+            className="select select-compact"
+            value={resolvedProjectId}
+            onChange={(event) => setActiveProjectId(event.target.value)}
+            title="切换当前导演台项目"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                项目：{p.name}
+              </option>
+            ))}
+          </select>
+          {board && (
+            <span className="page-toolbar-stat">
+              <b>{board.scene_count}</b> 场次
+            </span>
+          )}
+        </div>
+        <div className="page-toolbar-right">
+          <Button variant="ghost" size="sm" icon={<FileUp size={14} />} onClick={() => setImportOpen(true)}>
+            导入剧本 / 小说
+          </Button>
+          {board && board.scene_count > 0 && (
+            <a className="btn btn-soft btn-sm" href={api.storyboard.exportFountainUrl(resolvedProjectId)}>
+              <Download size={14} /> 导出 .fountain
+            </a>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Plus size={14} />}
+            onClick={() => setSceneModal({ open: true })}
+          >
+            新建场次
+          </Button>
+        </div>
+      </div>
 
       {loading && !board ? (
         <div className="loading-row">
@@ -362,7 +523,155 @@ export default function Director({
           />
         </div>
       ) : (
-        <div className="director-layout">
+        <>
+          <section className="panel" style={{ flex: "none", marginBottom: 10, padding: "10px 14px" }}>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 13 }}>
+                项目 RPS 资产库（角色 / 场景 / 道具 · {board.entities?.length ?? 0}）
+              </strong>
+              <Chip active={entityKindFilter === ""} onClick={() => setEntityKindFilter("")}>
+                全部
+              </Chip>
+              <Chip active={entityKindFilter === "character"} onClick={() => setEntityKindFilter("character")}>
+                <UserRound size={12} /> 角色
+              </Chip>
+              <Chip active={entityKindFilter === "scene"} onClick={() => setEntityKindFilter("scene")}>
+                <MapPin size={12} /> 场景
+              </Chip>
+              <Chip active={entityKindFilter === "prop"} onClick={() => setEntityKindFilter("prop")}>
+                <Box size={12} /> 道具
+              </Chip>
+              <span className="spacer" />
+              <Button
+                size="sm"
+                variant="soft"
+                icon={<Wand2 size={13} />}
+                loading={extractingEntities}
+                onClick={() => void extractProjectEntities()}
+              >
+                从剧本自动提取
+              </Button>
+              <Button size="sm" variant="ghost" icon={<Plus size={13} />} onClick={() => setEntityModal({ open: true })}>
+                新建资产
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEntitiesOpen((v) => !v)}>
+                {entitiesOpen ? "收起" : "展开"}
+              </Button>
+            </div>
+
+            {entitiesOpen && (
+              <div style={{ marginTop: 10, maxHeight: 220, overflowY: "auto", paddingRight: 2 }}>
+                {(board.entities ?? []).filter((e) => !entityKindFilter || e.kind === entityKindFilter).length === 0 ? (
+                  <p className="panel-hint" style={{ margin: 0 }}>
+                    暂无实体资产。点击「从剧本自动提取」可按 角色 / 场景 / 道具 建立固定档案，生成定妆图后在分镜中一键勾选绑定，自动保持多镜人物与场景一致。
+                  </p>
+                ) : (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 10 }}>
+                    {(board.entities ?? [])
+                      .filter((e) => !entityKindFilter || e.kind === entityKindFilter)
+                      .map((ent) => {
+                        const thumb = ent.primary_asset?.thumb_url || ent.sheet_asset?.thumb_url || "";
+                        const busyPrimary = Boolean(pendingJobs[`entity:${ent.id}:primary`]);
+                        const busySheet = Boolean(pendingJobs[`entity:${ent.id}:sheet`]);
+                        return (
+                          <div
+                            key={ent.id}
+                            style={{
+                              border: "1px solid var(--line)",
+                              borderRadius: 10,
+                              padding: 9,
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 6,
+                              background: "var(--surface-2, var(--surface))",
+                            }}
+                          >
+                            <div className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+                              {thumb ? (
+                                <img
+                                  src={thumb}
+                                  alt=""
+                                  style={{ width: 46, height: 46, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
+                                />
+                              ) : (
+                                <div
+                                  style={{
+                                    width: 46,
+                                    height: 46,
+                                    borderRadius: 6,
+                                    border: "1px dashed var(--line)",
+                                    display: "grid",
+                                    placeItems: "center",
+                                    flexShrink: 0,
+                                    color: "var(--ink-3)",
+                                  }}
+                                >
+                                  {ent.kind === "character" ? (
+                                    <UserRound size={16} />
+                                  ) : ent.kind === "scene" ? (
+                                    <MapPin size={16} />
+                                  ) : (
+                                    <Box size={16} />
+                                  )}
+                                </div>
+                              )}
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div className="row" style={{ gap: 4 }}>
+                                  <strong style={{ fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    {ent.name}
+                                  </strong>
+                                  <Badge tone={ent.kind === "character" ? "accent" : ent.kind === "scene" ? "ok" : "neutral"}>
+                                    {ent.kind === "character" ? "角色" : ent.kind === "scene" ? "场景" : "道具"}
+                                  </Badge>
+                                </div>
+                                <div className="faint" style={{ fontSize: 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {ent.appearance || ent.summary || "待补充视觉设定"}
+                                </div>
+                                {ent.kind === "character" && ent.voice_id && (
+                                  <div className="faint" style={{ fontSize: 10.5, marginTop: 2 }}>
+                                    <Headphones size={10} style={{ display: "inline", marginRight: 3 }} />
+                                    音色：{ent.voice_name || ent.voice_id} ({ent.voice_speed}x)
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="row" style={{ gap: 4, flexWrap: "wrap" }}>
+                              <Button
+                                size="sm"
+                                variant="soft"
+                                loading={busyPrimary}
+                                onClick={() => void generateEntityAsset(ent, "primary")}
+                              >
+                                生主图
+                              </Button>
+                              {ent.kind !== "prop" && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  loading={busySheet}
+                                  onClick={() => void generateEntityAsset(ent, "sheet")}
+                                >
+                                  {ent.kind === "character" ? "五视图" : "四视图"}
+                                </Button>
+                              )}
+                              <span className="spacer" />
+                              <IconButton label="编辑资产" onClick={() => setEntityModal({ open: true, entity: ent })}>
+                                <Pencil size={12} />
+                              </IconButton>
+                              <IconButton label="删除资产" onClick={() => void removeEntity(ent)}>
+                                <Trash2 size={12} />
+                              </IconButton>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <div className="director-layout">
           <aside className="director-scenes panel">
             <div className="section-bar" style={{ marginBottom: 8 }}>
               <strong style={{ fontSize: 12.5 }}>场次大纲（{board.scene_count}）</strong>
@@ -474,6 +783,23 @@ export default function Director({
                     </select>
                   </div>
 
+                  <div className="row" style={{ gap: 6 }}>
+                    <Headphones size={13} className="faint" />
+                    <select
+                      className="select select-compact"
+                      value={audioModelId}
+                      onChange={(event) => setAudioModelId(event.target.value)}
+                      title="对白 TTS 配音模型"
+                    >
+                      {audioModels.length === 0 && <option value="">无可用配音模型</option>}
+                      {audioModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          配音：{m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <select
                     className="select select-compact"
                     value={aspectRatio}
@@ -485,6 +811,54 @@ export default function Director({
                     <option value="3:2">3:2 电影感</option>
                     <option value="1:1">1:1 方形</option>
                   </select>
+
+                  <span className="spacer" />
+
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Wand2 size={13} />}
+                    loading={planningScene}
+                    onClick={() => void runAiPlanScene("image_prompts")}
+                  >
+                    AI 绘图词
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    icon={<Sparkles size={13} />}
+                    loading={planningScene}
+                    onClick={() => void runAiPlanScene("video_prompts")}
+                  >
+                    AI 连贯视频词
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="soft"
+                    icon={<Grid2x2 size={13} />}
+                    loading={Boolean(activeScene && pendingJobs[`grid:${activeScene.id}`])}
+                    onClick={() => void generateSceneGrid("2x2")}
+                  >
+                    2×2 宫格
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Grid2x2 size={13} />}
+                    loading={Boolean(activeScene && pendingJobs[`grid:${activeScene.id}`])}
+                    onClick={() => void generateSceneGrid("3x3")}
+                  >
+                    3×3 宫格
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Mic size={13} />}
+                    loading={dubbingScene}
+                    onClick={() => void dubActiveScene()}
+                  >
+                    整场配音
+                  </Button>
                 </div>
 
                 {activeScene.shots.length === 0 ? (
@@ -509,12 +883,15 @@ export default function Director({
                         index={idx}
                         total={activeScene.shots.length}
                         grammar={grammar}
+                        allEntities={board.entities ?? []}
                         generating={Boolean(pendingJobs[shot.id])}
+                        dubbing={Boolean(pendingJobs[`dub:${shot.id}`])}
                         onSave={(patchBody) => void updateShot(shot, patchBody)}
                         onMove={(delta) => void moveShot(shot, delta)}
                         onDelete={() => void removeShot(shot)}
                         onGenerateImage={() => void generateShot(shot, "image")}
-                        onGenerateVideo={() => void generateShot(shot, "video")}
+                        onGenerateVideo={(useLastFrame) => void generateShot(shot, "video", useLastFrame)}
+                        onDub={() => void dubShot(shot)}
                         onOpenPicker={() => setPickerShot(shot)}
                         onSendStudio={() => sendShotToStudio(shot)}
                       />
@@ -525,7 +902,20 @@ export default function Director({
             )}
           </section>
         </div>
+        </>
       )}
+
+      <EntityFormModal
+        open={entityModal.open}
+        projectId={resolvedProjectId}
+        entity={entityModal.entity}
+        voices={voices}
+        onClose={() => setEntityModal({ open: false })}
+        onSaved={async () => {
+          setEntityModal({ open: false });
+          await loadBoard(true);
+        }}
+      />
 
       <ImportScriptModal
         open={importOpen}
@@ -571,12 +961,15 @@ function ShotCard({
   index,
   total,
   grammar,
+  allEntities,
   generating,
+  dubbing,
   onSave,
   onMove,
   onDelete,
   onGenerateImage,
   onGenerateVideo,
+  onDub,
   onOpenPicker,
   onSendStudio,
 }: {
@@ -584,12 +977,15 @@ function ShotCard({
   index: number;
   total: number;
   grammar: StoryboardData["grammar"];
+  allEntities: ProjectEntity[];
   generating: boolean;
+  dubbing: boolean;
   onSave: (patchBody: Parameters<typeof api.storyboard.patchShot>[2]) => void;
   onMove: (delta: -1 | 1) => void;
   onDelete: () => void;
   onGenerateImage: () => void;
-  onGenerateVideo: () => void;
+  onGenerateVideo: (useLastFrame: boolean) => void;
+  onDub: () => void;
   onOpenPicker: () => void;
   onSendStudio: () => void;
 }) {
@@ -732,8 +1128,42 @@ function ShotCard({
           value={dialogue}
           onChange={(e) => setDialogue(e.target.value)}
           onBlur={commitText}
-          placeholder="对白 / 旁白 / 音效备注（可选）"
+          placeholder="对白 / 旁白（支持 [角色名]：“台词” 自动匹配角色音色配音）"
         />
+
+        {allEntities.length > 0 && (
+          <div className="row" style={{ gap: 5, flexWrap: "wrap", alignItems: "center" }}>
+            <span className="faint" style={{ fontSize: 11 }}>
+              绑定资产(@图N)：
+            </span>
+            {allEntities.map((ent) => {
+              const active = (shot.entity_ids ?? []).includes(ent.id);
+              return (
+                <Chip
+                  key={ent.id}
+                  active={active}
+                  onClick={() => {
+                    const cur = shot.entity_ids ?? [];
+                    const next = active ? cur.filter((id) => id !== ent.id) : [...cur, ent.id];
+                    onSave({ entity_ids: next });
+                  }}
+                >
+                  {ent.name}
+                  {ent.primary_asset_id ? " ✓" : ""}
+                </Chip>
+              );
+            })}
+          </div>
+        )}
+
+        {shot.audio_asset && (
+          <div className="row" style={{ gap: 8, alignItems: "center" }}>
+            <Badge tone="ok">
+              <Headphones size={10} /> 已配音
+            </Badge>
+            <audio src={shot.audio_asset.url} controls style={{ height: 28, flex: 1, maxWidth: 320 }} />
+          </div>
+        )}
 
         <div className="shot-actions">
           <Button
@@ -750,12 +1180,25 @@ function ShotCard({
             variant="soft"
             icon={<Video size={13} />}
             loading={generating}
-            onClick={onGenerateVideo}
+            onClick={() => onGenerateVideo(Boolean(shot.last_frame_asset_id))}
           >
-            {shot.hero_asset?.kind === "image" ? "首帧生视频" : "生成视频"}
+            {shot.last_frame_asset_id
+              ? "首尾帧生视频"
+              : shot.hero_asset?.kind === "image"
+                ? "首帧生视频"
+                : "生成视频"}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Mic size={13} />}
+            loading={dubbing}
+            onClick={onDub}
+          >
+            {shot.audio_asset_id ? "重新配音" : "生成配音"}
           </Button>
           <Button size="sm" variant="ghost" icon={<Images size={13} />} onClick={onOpenPicker}>
-            挑片 / 绑定 ({shot.candidates.length})
+            挑片 / 尾帧 ({shot.candidates.length})
           </Button>
           <Button size="sm" variant="ghost" icon={<Wand2 size={13} />} onClick={onSendStudio}>
             送入创作台
@@ -1018,6 +1461,16 @@ function ShotCandidatesModal({
     }
   };
 
+  const setLastFrame = async (assetId: string) => {
+    try {
+      await api.storyboard.bindAsset(projectId, shot.id, { asset_id: assetId, role: "last_frame" });
+      await onChanged();
+      toast("已设为镜头尾帧（用于首尾帧视频生成）", "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "操作失败", "error");
+    }
+  };
+
   const unbind = async (assetId: string) => {
     try {
       await api.storyboard.unbindAsset(projectId, shot.id, assetId);
@@ -1052,17 +1505,29 @@ function ShotCandidatesModal({
             <div className="candidate-grid" style={{ marginTop: 8 }}>
               {shot.candidates.map((cand) => {
                 const isHero = shot.hero_asset_id === cand.id;
+                const isLast = shot.last_frame_asset_id === cand.id;
                 return (
                   <div key={cand.id} className={`candidate-tile ${isHero ? "is-hero" : ""}`}>
-                    <img src={cand.thumb_url} alt="" />
+                    {cand.kind === "audio" ? (
+                      <div className="audio-tile-cover" style={{ aspectRatio: "16/9" }}>
+                        <Headphones size={22} />
+                      </div>
+                    ) : (
+                      <img src={cand.thumb_url} alt="" />
+                    )}
                     <div className="candidate-foot">
-                      <Badge tone={isHero ? "accent" : "neutral"}>
-                        {isHero ? "主画面" : cand.kind === "video" ? "视频" : "图像"}
+                      <Badge tone={isHero ? "accent" : isLast ? "ok" : "neutral"}>
+                        {isHero ? "主画面" : isLast ? "尾帧" : cand.kind === "video" ? "视频" : cand.kind === "audio" ? "配音" : "图像"}
                       </Badge>
                       <span className="spacer" />
-                      {!isHero && (
+                      {!isHero && cand.kind !== "audio" && (
                         <Button size="sm" variant="ghost" onClick={() => void setHero(cand.id)}>
-                          设为主图
+                          主图
+                        </Button>
+                      )}
+                      {!isLast && cand.kind === "image" && (
+                        <Button size="sm" variant="ghost" onClick={() => void setLastFrame(cand.id)}>
+                          尾帧
                         </Button>
                       )}
                       <button
@@ -1117,6 +1582,146 @@ function ShotCandidatesModal({
           )}
         </div>
       </div>
+    </Modal>
+  );
+}
+
+function EntityFormModal({
+  open,
+  projectId,
+  entity,
+  voices,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  projectId: string;
+  entity?: ProjectEntity;
+  voices: VoicePreset[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { toast } = useStore();
+  const [kind, setKind] = useState<ProjectEntityKind>("character");
+  const [name, setName] = useState("");
+  const [summary, setSummary] = useState("");
+  const [appearance, setAppearance] = useState("");
+  const [voiceId, setVoiceId] = useState("");
+  const [voiceSpeed, setVoiceSpeed] = useState("1.0");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setKind(entity?.kind ?? "character");
+    setName(entity?.name ?? "");
+    setSummary(entity?.summary ?? "");
+    setAppearance(entity?.appearance ?? "");
+    setVoiceId(entity?.voice_id ?? "");
+    setVoiceSpeed(String(entity?.voice_speed ?? 1.0));
+  }, [open, entity]);
+
+  const save = async () => {
+    if (!name.trim()) return toast("请填写资产名称", "error");
+    const voiceObj = voices.find((v) => v.id === voiceId);
+    const speedNum = Math.max(0.5, Math.min(2.0, Number(voiceSpeed) || 1.0));
+    setSaving(true);
+    try {
+      if (entity) {
+        await api.entities.patch(projectId, entity.id, {
+          name: name.trim(),
+          summary,
+          appearance,
+          voice_id: kind === "character" ? voiceId : "",
+          voice_name: kind === "character" ? voiceObj?.name ?? voiceId : "",
+          voice_speed: speedNum,
+        });
+        toast("资产已更新", "success");
+      } else {
+        await api.entities.create(projectId, {
+          kind,
+          name: name.trim(),
+          summary,
+          appearance,
+          voice_id: kind === "character" ? voiceId : "",
+          voice_name: kind === "character" ? voiceObj?.name ?? voiceId : "",
+          voice_speed: speedNum,
+        });
+        toast("已新建项目资产", "success");
+      }
+      await onSaved();
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "保存失败", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={entity ? `编辑资产 · ${entity.name}` : "新建 RPS 资产（角色 / 场景 / 道具）"}
+      subtitle="建立统一视觉档案与角色配音音色，所有分镜一键引用"
+      onClose={onClose}
+      width={600}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={saving} onClick={() => void save()}>
+            保存资产
+          </Button>
+        </>
+      }
+    >
+      <div style={{ display: "grid", gridTemplateColumns: "140px 1fr", gap: 10 }}>
+        <Field label="资产类型">
+          <select
+            className="select"
+            value={kind}
+            disabled={Boolean(entity)}
+            onChange={(e) => setKind(e.target.value as ProjectEntityKind)}
+          >
+            <option value="character">角色</option>
+            <option value="scene">场景</option>
+            <option value="prop">道具</option>
+          </select>
+        </Field>
+        <Field label="标准名称" hint={kind === "scene" ? "建议格式：地点_时段，如 霓虹事务所_夜晚" : "在分镜中可用 @图N[名称] 引用"}>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "character" ? "林舟" : kind === "scene" ? "霓虹事务所_夜晚" : "旧怀表"} />
+        </Field>
+      </div>
+      <Field label="身份 / 简介">
+        <input className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="身份、关系或核心叙事作用" />
+      </Field>
+      <Field label="视觉外观与造型描述" hint="用于自动生成主图/设定卡与分镜一致性">
+        <textarea className="textarea" rows={3} value={appearance} onChange={(e) => setAppearance(e.target.value)} placeholder="五官特征、发型、标志性服装/材质/光影细节…" />
+      </Field>
+      {kind === "character" && (
+        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>
+          <Field label="绑定配音音色（TTS）">
+            <select className="select" value={voiceId} onChange={(e) => setVoiceId(e.target.value)}>
+              <option value="">不指定（使用默认音色）</option>
+              {voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} · {v.style}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="默认语速 (0.5 - 2.0)">
+            <input
+              className="input"
+              type="number"
+              step="0.1"
+              min="0.5"
+              max="2.0"
+              value={voiceSpeed}
+              onChange={(e) => setVoiceSpeed(e.target.value)}
+            />
+          </Field>
+        </div>
+      )}
     </Modal>
   );
 }

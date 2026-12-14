@@ -67,7 +67,7 @@ class RouteIn(BaseModel):
 
 
 class PriceIn(BaseModel):
-    mode: Literal["unconfigured", "per_image", "per_request", "per_second"] = "unconfigured"
+    mode: Literal["unconfigured", "per_image", "per_request", "per_second", "per_1k_chars"] = "unconfigured"
     amount: float = Field(default=0, ge=0, le=100000)
     currency: str = Field(default="CNY", max_length=8)
 
@@ -82,7 +82,7 @@ class CapsIn(BaseModel):
 
 class ModelIn(BaseModel):
     name: NonEmpty80
-    modality: Literal["image", "video"]
+    modality: Literal["image", "video", "audio"]
     channel_id: str = Field(min_length=1, max_length=64)
     upstream_model: NonEmpty160
     description: str = Field(default="", max_length=500)
@@ -251,7 +251,10 @@ class ShotIn(BaseModel):
     dialogue: str = Field(default="", max_length=2000)
     notes: str = Field(default="", max_length=1000)
     ref_asset_ids: list[str] = Field(default_factory=list, max_length=12)
+    entity_ids: list[str] = Field(default_factory=list, max_length=12)
     hero_asset_id: str | None = Field(default=None, max_length=64)
+    audio_asset_id: str | None = Field(default=None, max_length=64)
+    last_frame_asset_id: str | None = Field(default=None, max_length=64)
 
 
 class ShotPatch(BaseModel):
@@ -264,7 +267,10 @@ class ShotPatch(BaseModel):
     dialogue: str | None = Field(default=None, max_length=2000)
     notes: str | None = Field(default=None, max_length=1000)
     ref_asset_ids: list[str] | None = Field(default=None, max_length=12)
+    entity_ids: list[str] | None = Field(default=None, max_length=12)
     hero_asset_id: str | None = Field(default=None, max_length=64)
+    audio_asset_id: str | None = Field(default=None, max_length=64)
+    last_frame_asset_id: str | None = Field(default=None, max_length=64)
     sort_order: int | None = None
 
 
@@ -275,7 +281,7 @@ class ShotReorderIn(BaseModel):
 
 class ShotAssetBindIn(BaseModel):
     asset_id: str = Field(min_length=1, max_length=64)
-    role: Literal["keyframe", "video", "candidate"] = "candidate"
+    role: Literal["keyframe", "video", "candidate", "audio", "last_frame"] = "candidate"
     set_hero: bool = False
 
 
@@ -287,7 +293,91 @@ class ShotGenerateIn(BaseModel):
     resolution: str = Field(default="1K", max_length=16)
     duration: int | None = Field(default=None, ge=2, le=30)
     use_hero_as_first_frame: bool = True
+    use_last_frame: bool = False
     style: str = Field(default="none", max_length=40)
+
+
+class EntityIn(BaseModel):
+    kind: Literal["character", "scene", "prop"]
+    name: NonEmpty80
+    summary: str = Field(default="", max_length=1000)
+    appearance: str = Field(default="", max_length=4000)
+    voice_id: str = Field(default="", max_length=80)
+    voice_name: str = Field(default="", max_length=80)
+    voice_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    primary_asset_id: str | None = Field(default=None, max_length=64)
+    sheet_asset_id: str | None = Field(default=None, max_length=64)
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class EntityPatch(BaseModel):
+    name: NonEmpty80 | None = None
+    summary: str | None = Field(default=None, max_length=1000)
+    appearance: str | None = Field(default=None, max_length=4000)
+    voice_id: str | None = Field(default=None, max_length=80)
+    voice_name: str | None = Field(default=None, max_length=80)
+    voice_speed: float | None = Field(default=None, ge=0.5, le=2.0)
+    primary_asset_id: str | None = Field(default=None, max_length=64)
+    sheet_asset_id: str | None = Field(default=None, max_length=64)
+    meta: dict[str, Any] | None = None
+    sort_order: int | None = None
+
+
+class EntityExtractIn(BaseModel):
+    text: str = Field(default="", max_length=200_000)
+    use_llm: bool = True
+
+
+class EntityGenerateIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    mode: Literal["primary", "sheet"] = "primary"
+    style: str = Field(default="none", max_length=40)
+    aspect_ratio: str = Field(default="", max_length=16)
+    resolution: str = Field(default="1K", max_length=16)
+    extra_prompt: str = Field(default="", max_length=2000)
+
+
+class SceneAiPlanIn(BaseModel):
+    mode: Literal["image_prompts", "video_prompts"] = "video_prompts"
+    style: str = Field(default="none", max_length=40)
+    use_llm: bool = True
+    apply: bool = True
+
+
+class SceneGridGenerateIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    layout: Literal["2x2", "3x3"] = "2x2"
+    shot_ids: list[str] = Field(default_factory=list, max_length=9)
+    style: str = Field(default="none", max_length=40)
+    aspect_ratio: str = Field(default="16:9", max_length=16)
+    resolution: str = Field(default="2K", max_length=16)
+
+
+class SplitGridToShotsIn(BaseModel):
+    asset_id: str = Field(min_length=1, max_length=64)
+    rows: int = Field(default=2, ge=1, le=3)
+    columns: int = Field(default=2, ge=1, le=3)
+    shot_ids: list[str] = Field(min_length=1, max_length=9)
+
+
+class ShotDubIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    voice: str = Field(default="", max_length=80)
+    speed: float | None = Field(default=None, ge=0.5, le=2.0)
+    text: str = Field(default="", max_length=2000)
+
+
+class SceneDubIn(BaseModel):
+    model_id: str = Field(min_length=1, max_length=64)
+    default_voice: str = Field(default="alloy", max_length=80)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    overwrite: bool = False
+
+
+class ResolveRefsIn(BaseModel):
+    prompt: str = Field(default="", max_length=8000)
+    refs: list[dict[str, Any]] = Field(default_factory=list, max_length=16)
+    first_frame_mode: bool = False
 
 
 class TimelineClipIn(BaseModel):
@@ -331,6 +421,7 @@ class TimelineUpdateIn(BaseModel):
 class CanvasNodeIn(BaseModel):
     id: NonEmpty80
     type: str = Field(default="note", max_length=40)
+    title: str = Field(default="", max_length=120)
     x: float = 0
     y: float = 0
     data: dict[str, Any] = Field(default_factory=dict)
@@ -357,6 +448,7 @@ class CanvasRunNodeIn(BaseModel):
     model_id: str | None = Field(default=None, max_length=64)
     aspect_ratio: str | None = Field(default=None, max_length=16)
     resolution: str | None = Field(default=None, max_length=16)
+    camera_preset: str | None = Field(default=None, max_length=64)
 
 
 class SplitIn(BaseModel):

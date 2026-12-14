@@ -9,6 +9,7 @@ from .gemini import GeminiImageAdapter, GeminiVideoAdapter
 from .generic import DEFAULT_CONFIG, GenericAdapter
 from .mock import MockAdapter
 from .openai_images import OpenAIImagesAdapter
+from .openai_tts import BUILTIN_VOICES, OpenAITTSAdapter
 from .openai_video import OpenAIVideoAdapter
 from .presets import get_preset, preset_catalog
 
@@ -17,6 +18,7 @@ ADAPTERS: dict[str, Adapter] = {
     for adapter in (
         OpenAIImagesAdapter(),
         OpenAIVideoAdapter(),
+        OpenAITTSAdapter(),
         GeminiImageAdapter(),
         GeminiVideoAdapter(),
         GenericAdapter(),
@@ -34,6 +36,11 @@ PROTOCOL_DOCS: dict[str, dict[str, Any]] = {
         "base_url": "https://api.openai.com/v1",
         "key_hint": "sk-...",
         "docs": "https://platform.openai.com/docs/api-reference/videos",
+    },
+    "openai_tts": {
+        "base_url": "https://api.openai.com/v1",
+        "key_hint": "sk-...",
+        "docs": "https://platform.openai.com/docs/api-reference/audio/createSpeech",
     },
     "gemini_image": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
@@ -71,6 +78,7 @@ def catalog() -> list[dict[str, Any]]:
                 "modalities": sorted(adapter.modalities),
                 "supports_reference": adapter.supports_reference,
                 "supports_video": adapter.supports_video,
+                "supports_audio": adapter.supports_audio,
                 "supports_mask": adapter.supports_mask,
                 "params": list(adapter.param_keys),
                 "about": adapter.about,
@@ -83,6 +91,7 @@ def catalog() -> list[dict[str, Any]]:
 __all__ = [
     "ADAPTERS",
     "Adapter",
+    "BUILTIN_VOICES",
     "GenRequest",
     "ProviderContext",
     "RefImage",

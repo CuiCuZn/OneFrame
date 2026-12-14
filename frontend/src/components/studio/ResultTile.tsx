@@ -1,4 +1,5 @@
-import { Clapperboard, Download, Expand, Star } from "lucide-react";
+import { Clapperboard, Download, Expand, Headphones, Star } from "lucide-react";
+import { formatDurationMs } from "../../lib/hooks";
 import type { JobAsset } from "../../lib/types";
 
 export default function ResultTile({
@@ -12,7 +13,14 @@ export default function ResultTile({
 }) {
   return (
     <div className={`tile ${asset.kind === "video" ? "is-video" : ""}`} onClick={onOpen}>
-      <img src={asset.thumb_url} alt="" loading="lazy" />
+      {asset.kind === "audio" ? (
+        <div className="audio-tile-cover" style={{ width: "100%", height: "100%", minHeight: 160 }}>
+          <Headphones size={26} />
+          <span>{asset.duration_ms ? formatDurationMs(asset.duration_ms) : "配音音频"}</span>
+        </div>
+      ) : (
+        <img src={asset.thumb_url} alt="" loading="lazy" />
+      )}
       {asset.kind === "video" && (
         <div className="tile-play">
           <span>

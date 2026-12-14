@@ -42,7 +42,6 @@ import {
   Field,
   IconButton,
   Modal,
-  PageHead,
 } from "../components/ui";
 
 export default function Projects({ onGoStudio }: { onGoStudio: () => void }) {
@@ -128,21 +127,6 @@ export default function Projects({ onGoStudio }: { onGoStudio: () => void }) {
 
   return (
     <>
-      <PageHead
-        eyebrow="Projects"
-        title="项目与作品集"
-        description="按项目和文件夹持续组织角色、场景、出图与视频；派生与后期结果会自动继承归属，不再散落。"
-        actions={
-          <Button
-            variant="primary"
-            icon={<Plus size={15} />}
-            onClick={() => setProjectModal({ open: true })}
-          >
-            新建项目
-          </Button>
-        }
-      />
-
       <div className="filter-bar">
         <Chip active={statusFilter === "active"} onClick={() => setStatusFilter("active")}>
           进行中 <span className="faint">{projects.filter((p) => p.status === "active").length}</span>
@@ -157,9 +141,17 @@ export default function Projects({ onGoStudio }: { onGoStudio: () => void }) {
         <div className="spacer" />
         {unassignedCount > 0 && (
           <span className="panel-hint">
-            另有 {unassignedCount} 件未归类作品可在「作品库」中随时整理入项目
+            未归类 {unassignedCount} 件
           </span>
         )}
+        <Button
+          variant="primary"
+          size="sm"
+          icon={<Plus size={14} />}
+          onClick={() => setProjectModal({ open: true })}
+        >
+          新建项目
+        </Button>
       </div>
 
       {visibleProjects.length === 0 ? (
@@ -182,72 +174,74 @@ export default function Projects({ onGoStudio }: { onGoStudio: () => void }) {
           />
         </div>
       ) : (
-        <div className="project-grid">
-          {visibleProjects.map((project) => {
-            const isCurrent = activeProjectId === project.id;
-            return (
-              <article
-                className={`project-card ${isCurrent ? "is-current" : ""}`}
-                key={project.id}
-                onClick={() => setSelectedId(project.id)}
-              >
-                <div className="project-cover">
-                  {project.cover_url ? (
-                    <img src={project.cover_url} alt="" loading="lazy" />
-                  ) : (
-                    <div className="project-cover-empty">
-                      <FolderKanban size={28} />
+        <div className="page-scroll">
+          <div className="project-grid">
+            {visibleProjects.map((project) => {
+              const isCurrent = activeProjectId === project.id;
+              return (
+                <article
+                  className={`project-card ${isCurrent ? "is-current" : ""}`}
+                  key={project.id}
+                  onClick={() => setSelectedId(project.id)}
+                >
+                  <div className="project-cover">
+                    {project.cover_url ? (
+                      <img src={project.cover_url} alt="" loading="lazy" />
+                    ) : (
+                      <div className="project-cover-empty">
+                        <FolderKanban size={28} />
+                      </div>
+                    )}
+                    <div className="project-cover-badges">
+                      {isCurrent && <Badge tone="accent">当前创作项目</Badge>}
+                      {project.status === "archived" && <Badge tone="warn">已归档</Badge>}
                     </div>
-                  )}
-                  <div className="project-cover-badges">
-                    {isCurrent && <Badge tone="accent">当前创作项目</Badge>}
-                    {project.status === "archived" && <Badge tone="warn">已归档</Badge>}
                   </div>
-                </div>
-                <div className="project-body">
-                  <div className="project-title-row">
-                    <strong>{project.name}</strong>
-                    <span className="faint" style={{ fontSize: 11 }}>
-                      {formatRelative(project.updated_at)}
-                    </span>
+                  <div className="project-body">
+                    <div className="project-title-row">
+                      <strong>{project.name}</strong>
+                      <span className="faint" style={{ fontSize: 11 }}>
+                        {formatRelative(project.updated_at)}
+                      </span>
+                    </div>
+                    <p className="project-desc">{project.description || "暂无简介"}</p>
+                    <div className="project-stats">
+                      <span>{project.asset_count} 作品</span>
+                      <span>·</span>
+                      <span>{project.adopted_count} 已采纳</span>
+                      <span>·</span>
+                      <span>{project.folder_count} 文件夹</span>
+                      <span>·</span>
+                      <span>{project.job_count} 任务</span>
+                    </div>
                   </div>
-                  <p className="project-desc">{project.description || "暂无简介"}</p>
-                  <div className="project-stats">
-                    <span>{project.asset_count} 作品</span>
-                    <span>·</span>
-                    <span>{project.adopted_count} 已采纳</span>
-                    <span>·</span>
-                    <span>{project.folder_count} 文件夹</span>
-                    <span>·</span>
-                    <span>{project.job_count} 任务</span>
+                  <div className="project-foot" onClick={(event) => event.stopPropagation()}>
+                    <Button
+                      size="sm"
+                      variant="soft"
+                      icon={<Sparkles size={13} />}
+                      onClick={() => startInProject(project)}
+                    >
+                      在此创作
+                    </Button>
+                    <span className="spacer" />
+                    <IconButton label="编辑项目" onClick={() => setProjectModal({ open: true, project })}>
+                      <Pencil size={14} />
+                    </IconButton>
+                    <IconButton
+                      label={project.status === "archived" ? "恢复项目" : "归档项目"}
+                      onClick={() => void toggleArchive(project)}
+                    >
+                      <Archive size={14} />
+                    </IconButton>
+                    <IconButton label="删除项目" onClick={() => void removeProject(project)}>
+                      <Trash2 size={14} />
+                    </IconButton>
                   </div>
-                </div>
-                <div className="project-foot" onClick={(event) => event.stopPropagation()}>
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    icon={<Sparkles size={13} />}
-                    onClick={() => startInProject(project)}
-                  >
-                    在此创作
-                  </Button>
-                  <span className="spacer" />
-                  <IconButton label="编辑项目" onClick={() => setProjectModal({ open: true, project })}>
-                    <Pencil size={14} />
-                  </IconButton>
-                  <IconButton
-                    label={project.status === "archived" ? "恢复项目" : "归档项目"}
-                    onClick={() => void toggleArchive(project)}
-                  >
-                    <Archive size={14} />
-                  </IconButton>
-                  <IconButton label="删除项目" onClick={() => void removeProject(project)}>
-                    <Trash2 size={14} />
-                  </IconButton>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -514,43 +508,48 @@ function ProjectWorkspace({
 
   return (
     <>
-      <PageHead
-        eyebrow="Project Workspace"
-        title={project.name}
-        description={project.description || "项目素材与文件夹工作区"}
-        actions={
-          <>
-            <Button variant="ghost" icon={<ArrowLeft size={15} />} onClick={onBack}>
-              返回列表
-            </Button>
-            <Button variant="ghost" icon={<Pencil size={15} />} onClick={onEditProject}>
-              编辑
-            </Button>
-            <a className="btn btn-ghost" href={api.projects.exportBundleUrl(project.id)}>
-              <Archive size={15} /> 离线打包
-            </a>
-            <Button
-              variant="soft"
-              icon={<Upload size={15} />}
-              loading={uploading}
-              onClick={() => uploadInput.current?.click()}
-            >
-              上传素材
-            </Button>
-            <input
-              ref={uploadInput}
-              type="file"
-              accept="image/*,video/*,audio/*"
-              multiple
-              hidden
-              onChange={(event) => void handleUpload(event.target.files)}
-            />
-            <Button variant="primary" icon={<Sparkles size={15} />} onClick={onStartStudio}>
-              在此创作
-            </Button>
-          </>
-        }
-      />
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          <Button variant="ghost" size="sm" icon={<ArrowLeft size={14} />} onClick={onBack}>
+            返回列表
+          </Button>
+          <span className="page-toolbar-sep" />
+          <h2 className="page-toolbar-title">{project.name}</h2>
+          {project.description && (
+            <span className="page-toolbar-meta" title={project.description}>
+              {project.description}
+            </span>
+          )}
+        </div>
+        <div className="page-toolbar-right">
+          <Button variant="ghost" size="sm" icon={<Pencil size={14} />} onClick={onEditProject}>
+            编辑
+          </Button>
+          <a className="btn btn-ghost btn-sm" href={api.projects.exportBundleUrl(project.id)}>
+            <Archive size={14} /> 离线打包
+          </a>
+          <Button
+            variant="soft"
+            size="sm"
+            icon={<Upload size={14} />}
+            loading={uploading}
+            onClick={() => uploadInput.current?.click()}
+          >
+            上传素材
+          </Button>
+          <input
+            ref={uploadInput}
+            type="file"
+            accept="image/*,video/*,audio/*"
+            multiple
+            hidden
+            onChange={(event) => void handleUpload(event.target.files)}
+          />
+          <Button variant="primary" size="sm" icon={<Sparkles size={14} />} onClick={onStartStudio}>
+            在此创作
+          </Button>
+        </div>
+      </div>
 
       <div className="project-workspace">
         <aside className="project-folders-pane panel">

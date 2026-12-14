@@ -13,7 +13,7 @@ import { api } from "../lib/api";
 import { useStore } from "../lib/store";
 import { formatBytes, money } from "../lib/hooks";
 import type { Stats } from "../lib/types";
-import { Badge, Button, PageHead } from "../components/ui";
+import { Badge, Button } from "../components/ui";
 
 export default function Insights() {
   const { toast } = useStore();
@@ -63,13 +63,7 @@ export default function Insights() {
   }
 
   return (
-    <>
-      <PageHead
-        eyebrow="Insights"
-        title="用量洞察"
-        description="谁在花钱、哪条线路稳定、最近生成什么，一页看清。所有数据来自本地任务记录。"
-      />
-
+    <div className="page-scroll">
       <div className="kpi-grid">
         <div className="kpi">
           <div className="kpi-label">
@@ -220,6 +214,6 @@ export default function Insights() {
           </div>
         </section>
       </div>
-    </>
+    </div>
   );
 }

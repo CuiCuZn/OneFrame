@@ -8,6 +8,7 @@ import {
   History,
   Loader2,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -21,7 +22,7 @@ import { api, ApiError } from "../lib/api";
 import { formatRelative } from "../lib/hooks";
 import { useStore } from "../lib/store";
 import type { Asset, Timeline, TimelineClip, TimelineTrack } from "../lib/types";
-import { Badge, Button, EmptyState, Field, IconButton, Modal, PageHead } from "../components/ui";
+import { Badge, Button, EmptyState, Field, IconButton, Modal } from "../components/ui";
 
 const PX_PER_SEC = 56;
 
@@ -55,6 +56,15 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
   const [addClipTrack, setAddClipTrack] = useState<TimelineTrack | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [projectAssets, setProjectAssets] = useState<Asset[]>([]);
+  const [nameModal, setNameModal] = useState<{
+    open: boolean;
+    mode: "create" | "rename";
+    fromStoryboard: boolean;
+    value: string;
+  }>({ open: false, mode: "create", fromStoryboard: false, value: "" });
+  const [nameBusy, setNameBusy] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const playRef = useRef({ playing: false, lastTs: 0, head: 0 });
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -69,39 +79,49 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     return Math.max(end, 8000);
   }, [tracks]);
 
-  const loadList = useCallback(async () => {
-    if (!resolvedProjectId) {
-      setList([]);
-      setTimeline(null);
-      setTracks([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const [tlRes, assetRes] = await Promise.all([
-        api.timelines.list(resolvedProjectId),
-        api.assets.list({ project_id: resolvedProjectId, limit: 120 }),
-      ]);
-      setList(tlRes.items);
-      setProjectAssets(assetRes.items);
-      const nextId =
-        (activeId && tlRes.items.some((i) => i.id === activeId) ? activeId : tlRes.items[0]?.id) ?? "";
-      setActiveId(nextId);
-      if (nextId) {
-        const detail = await api.timelines.get(resolvedProjectId, nextId);
-        setTimeline(detail);
-        setTracks(detail.tracks);
-        setDirty(false);
-      } else {
+  const loadList = useCallback(
+    async (preferId?: string) => {
+      if (!resolvedProjectId) {
+        setList([]);
         setTimeline(null);
         setTracks([]);
+        return;
       }
-    } catch (error) {
-      toast(error instanceof ApiError ? error.message : "读取时间线失败", "error");
-    } finally {
-      setLoading(false);
-    }
-  }, [resolvedProjectId, activeId, toast]);
+      setLoading(true);
+      try {
+        const [tlRes, assetRes] = await Promise.all([
+          api.timelines.list(resolvedProjectId),
+          api.assets.list({ project_id: resolvedProjectId, limit: 120 }),
+        ]);
+        setList(tlRes.items);
+        setProjectAssets(assetRes.items);
+        const nextId =
+          (preferId !== undefined
+            ? preferId && tlRes.items.some((i) => i.id === preferId)
+              ? preferId
+              : tlRes.items[0]?.id
+            : activeId && tlRes.items.some((i) => i.id === activeId)
+              ? activeId
+              : tlRes.items[0]?.id) ?? "";
+        setActiveId(nextId);
+        if (nextId) {
+          const detail = await api.timelines.get(resolvedProjectId, nextId);
+          setTimeline(detail);
+          setTracks(detail.tracks);
+          setDirty(false);
+        } else {
+          setTimeline(null);
+          setTracks([]);
+          setDirty(false);
+        }
+      } catch (error) {
+        toast(error instanceof ApiError ? error.message : "读取时间线失败", "error");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [resolvedProjectId, activeId, toast],
+  );
 
   const seekTo = useCallback((ms: number) => {
     const clamped = Math.max(0, Math.round(ms));
@@ -212,29 +232,91 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
     }
   }, [playheadMs, playing, activeVideoClip?.id, activePreviewAsset?.url]);
 
-  const createTimeline = async (fromStoryboard: boolean) => {
+  const openCreateTimeline = (fromStoryboard: boolean) => {
     if (!resolvedProjectId) return;
-    const name = window.prompt(
-      "新建时间线名称",
-      fromStoryboard ? `分镜初剪 ${list.length + 1}` : `时间线 ${list.length + 1}`,
-    );
-    if (!name || !name.trim()) return;
+    setNameModal({
+      open: true,
+      mode: "create",
+      fromStoryboard,
+      value: fromStoryboard ? `分镜初剪 ${list.length + 1}` : `时间线 ${list.length + 1}`,
+    });
+  };
+
+  const openRenameTimeline = () => {
+    if (!timeline) return;
+    setNameModal({
+      open: true,
+      mode: "rename",
+      fromStoryboard: false,
+      value: timeline.name,
+    });
+  };
+
+  const submitTimelineName = async () => {
+    if (!resolvedProjectId) return;
+    const trimmed = nameModal.value.trim();
+    if (!trimmed) {
+      toast("请输入时间线名称", "error");
+      return;
+    }
+    setNameBusy(true);
     try {
-      const created = await api.timelines.create(resolvedProjectId, {
-        name: name.trim(),
-        from_storyboard: fromStoryboard,
-      });
-      setList((current) => [created, ...current]);
-      setActiveId(created.id);
-      setTimeline(created);
-      setTracks(created.tracks);
-      setDirty(false);
-      toast(
-        fromStoryboard ? `已从分镜创建「${created.name}」` : `已创建「${created.name}」`,
-        "success",
-      );
+      if (nameModal.mode === "create") {
+        const created = await api.timelines.create(resolvedProjectId, {
+          name: trimmed,
+          from_storyboard: nameModal.fromStoryboard,
+        });
+        setList((current) => [created, ...current]);
+        setActiveId(created.id);
+        setTimeline(created);
+        setTracks(created.tracks);
+        setDirty(false);
+        setPlaying(false);
+        seekTo(0);
+        setSelected(null);
+        setRenderedAsset(null);
+        setNameModal((cur) => ({ ...cur, open: false }));
+        toast(
+          nameModal.fromStoryboard ? `已从分镜创建「${created.name}」` : `已创建「${created.name}」`,
+          "success",
+        );
+      } else if (timeline) {
+        const updated = await api.timelines.update(resolvedProjectId, timeline.id, { name: trimmed });
+        setTimeline(updated);
+        setList((current) =>
+          current.map((item) => (item.id === updated.id ? { ...item, name: updated.name } : item)),
+        );
+        setNameModal((cur) => ({ ...cur, open: false }));
+        toast(`时间线已重命名为「${updated.name}」`, "success");
+      }
     } catch (error) {
-      toast(error instanceof ApiError ? error.message : "创建失败", "error");
+      toast(
+        error instanceof ApiError ? error.message : nameModal.mode === "create" ? "创建失败" : "重命名失败",
+        "error",
+      );
+    } finally {
+      setNameBusy(false);
+    }
+  };
+
+  const confirmDeleteTimeline = async () => {
+    if (!resolvedProjectId || !timeline) return;
+    setDeleting(true);
+    try {
+      const removedName = timeline.name;
+      const fallbackId = list.find((item) => item.id !== timeline.id)?.id ?? "";
+      await api.timelines.remove(resolvedProjectId, timeline.id);
+      setDeleteOpen(false);
+      setPlaying(false);
+      seekTo(0);
+      setSelected(null);
+      setRenderedAsset(null);
+      await loadList(fallbackId);
+      toast(`已删除时间线「${removedName}」`, "success");
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "删除时间线失败", "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -358,48 +440,38 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
 
   if (projects.length === 0) {
     return (
-      <>
-        <PageHead
-          eyebrow="Timeline · D3"
-          title="剪辑台 · 多轨时间线"
-          description="将分镜一键排入画面/音频/字幕多轨，实时预览并由本机 ffmpeg 合成导出完整 MP4 成片。"
+      <div className="panel">
+        <EmptyState
+          icon={<Film size={22} />}
+          title="先创建一个项目"
+          description="时间线归属于项目下；请先创建项目并准备好作品或分镜。"
+          action={
+            <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
+              前往新建项目
+            </Button>
+          }
         />
-        <div className="panel">
-          <EmptyState
-            icon={<Film size={22} />}
-            title="先创建一个项目"
-            description="时间线归属于项目下；请先创建项目并准备好作品或分镜。"
-            action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={onGoProjects}>
-                前往新建项目
-              </Button>
-            }
-          />
-        </div>
-      </>
+      </div>
     );
   }
 
   return (
     <>
-      <PageHead
-        eyebrow="Timeline · D3"
-        title="剪辑台 · 多轨时间线"
-        description="多画面/音轨/字幕轨编排、历史快照回溯与本机 ffmpeg 一键合成 MP4 成片。"
-        actions={
-          <>
-            <select
-              className="select select-compact"
-              value={resolvedProjectId}
-              onChange={(event) => setActiveProjectId(event.target.value)}
-            >
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  项目：{p.name}
-                </option>
-              ))}
-            </select>
-            {list.length > 0 && (
+      <div className="page-toolbar">
+        <div className="page-toolbar-left">
+          <select
+            className="select select-compact"
+            value={resolvedProjectId}
+            onChange={(event) => setActiveProjectId(event.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                项目：{p.name}
+              </option>
+            ))}
+          </select>
+          {list.length > 0 && (
+            <>
               <select
                 className="select select-compact"
                 value={activeId}
@@ -411,16 +483,33 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
                   </option>
                 ))}
               </select>
-            )}
-            <Button variant="ghost" icon={<Clapperboard size={14} />} onClick={() => void createTimeline(true)}>
-              从分镜新建
-            </Button>
-            <Button variant="soft" icon={<Plus size={14} />} onClick={() => void createTimeline(false)}>
-              新建空白
-            </Button>
-          </>
-        }
-      />
+              {timeline && (
+                <>
+                  <IconButton label="重命名当前时间线" onClick={openRenameTimeline}>
+                    <Pencil size={14} />
+                  </IconButton>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    icon={<Trash2 size={14} />}
+                    onClick={() => setDeleteOpen(true)}
+                  >
+                    删除时间线
+                  </Button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+        <div className="page-toolbar-right">
+          <Button variant="ghost" size="sm" icon={<Clapperboard size={14} />} onClick={() => openCreateTimeline(true)}>
+            从分镜新建
+          </Button>
+          <Button variant="soft" size="sm" icon={<Plus size={14} />} onClick={() => openCreateTimeline(false)}>
+            新建空白
+          </Button>
+        </div>
+      </div>
 
       {loading && !timeline ? (
         <div className="loading-row">
@@ -434,10 +523,10 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
             description="可以直接从导演台分镜一键生成包含画面轨与对白字幕轨的时间线，或新建空白时间线自由编排。"
             action={
               <div className="row" style={{ gap: 8 }}>
-                <Button variant="primary" icon={<Clapperboard size={15} />} onClick={() => void createTimeline(true)}>
+                <Button variant="primary" icon={<Clapperboard size={15} />} onClick={() => openCreateTimeline(true)}>
                   从分镜一键生成时间线
                 </Button>
-                <Button variant="soft" icon={<Plus size={15} />} onClick={() => void createTimeline(false)}>
+                <Button variant="soft" icon={<Plus size={15} />} onClick={() => openCreateTimeline(false)}>
                   新建空白时间线
                 </Button>
               </div>
@@ -810,6 +899,63 @@ export default function TimelinePage({ onGoProjects }: { onGoProjects: () => voi
             </div>
           ))}
         </div>
+      </Modal>
+
+      <Modal
+        open={nameModal.open}
+        title={nameModal.mode === "create" ? (nameModal.fromStoryboard ? "从分镜新建时间线" : "新建空白时间线") : "重命名时间线"}
+        onClose={() => setNameModal((cur) => ({ ...cur, open: false }))}
+        width={420}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNameModal((cur) => ({ ...cur, open: false }))}>
+              取消
+            </Button>
+            <Button variant="primary" loading={nameBusy} onClick={() => void submitTimelineName()}>
+              {nameModal.mode === "create" ? "创建" : "保存"}
+            </Button>
+          </>
+        }
+      >
+        <Field label="时间线名称">
+          <input
+            className="input"
+            value={nameModal.value}
+            onChange={(event) => setNameModal((cur) => ({ ...cur, value: event.target.value }))}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void submitTimelineName();
+            }}
+            placeholder="例如：第一集粗剪"
+            autoFocus
+          />
+        </Field>
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        title={`删除时间线「${timeline?.name ?? ""}」`}
+        subtitle="将删除该时间线的所有轨道编排与历史快照；项目中的原始图片、视频、音频和已导出的成片不会受影响。"
+        onClose={() => setDeleteOpen(false)}
+        width={440}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="danger"
+              loading={deleting}
+              icon={<Trash2 size={14} />}
+              onClick={() => void confirmDeleteTimeline()}
+            >
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          确定要永久删除当前时间线吗？此操作无法撤销。
+        </p>
       </Modal>
     </>
   );

@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import math
+import struct
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -103,10 +106,11 @@ def render_mock_image(prompt: str, model: str, size: str | None, index: int = 0)
 class MockAdapter(Adapter):
     protocol = "mock"
     label = "离线演示"
-    modalities = {"image", "video"}
+    modalities = {"image", "video", "audio"}
     supports_reference = True
     supports_video = True
-    param_keys = ("size", "aspect_ratio", "duration")
+    supports_audio = True
+    param_keys = ("size", "aspect_ratio", "duration", "voice", "speed")
     about = "不需要任何密钥，用于体验完整流程与接口联调。"
 
     def validate(self, req: GenRequest) -> None:
@@ -116,7 +120,18 @@ class MockAdapter(Adapter):
 
     async def submit(self, ctx: ProviderContext) -> SubmitResult:
         req = ctx.request
-        await asyncio.sleep(float(ctx.overrides.get("delay", 1.2)))
+        await asyncio.sleep(float(ctx.overrides.get("delay", 0.35 if ctx.modality == "audio" else 1.2)))
+        if ctx.modality == "audio":
+            voice = str(req.params.get("voice") or "alloy")
+            try:
+                speed = max(0.5, min(2.0, float(req.params.get("speed") or 1.0)))
+            except (TypeError, ValueError):
+                speed = 1.0
+            wav = await asyncio.to_thread(_render_mock_wav, req.prompt, voice, speed)
+            return SubmitResult(
+                outputs=[Output(data=wav, kind="audio", mime="audio/wav", meta={"voice": voice, "speed": speed})],
+                external_url=None,
+            )
         if ctx.modality == "video":
             png = render_mock_image(req.prompt + " · video", req.model, "768x768")
             data = await asyncio.to_thread(_png_to_mp4, png, float(req.params.get("duration", 3)))
@@ -160,3 +175,39 @@ def _png_to_mp4(png: bytes, seconds: float) -> bytes:
         if not target.exists():
             raise Unsupported("演示视频编码失败，请检查 ffmpeg 安装")
         return target.read_bytes()
+
+
+def _render_mock_wav(text: str, voice: str = "alloy", speed: float = 1.0) -> bytes:
+    """Synthesize a clean short harmonic chime WAV in pure Python for offline TTS demos."""
+
+    sample_rate = 16000
+    chars = max(4, len((text or "").strip()))
+    duration = max(0.9, min(4.5, (chars * 0.12) / max(0.5, speed)))
+    n_samples = int(sample_rate * duration)
+    digest = hashlib.sha256(f"{voice}:{text}".encode("utf-8")).digest()
+    base_freq = 240.0 + (digest[0] % 180)
+    second_freq = base_freq * 1.25
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        frames = bytearray()
+        fade = int(sample_rate * 0.08)
+        for idx in range(n_samples):
+            t = idx / sample_rate
+            env = 1.0
+            if idx < fade:
+                env = idx / max(1, fade)
+            elif idx > n_samples - fade:
+                env = (n_samples - idx) / max(1, fade)
+            # Gentle syllable-like amplitude modulation
+            syllable = 0.65 + 0.35 * math.sin(2.0 * math.pi * (3.2 * speed) * t)
+            sample = (
+                0.22 * math.sin(2.0 * math.pi * base_freq * t)
+                + 0.10 * math.sin(2.0 * math.pi * second_freq * t)
+            ) * env * syllable
+            frames.extend(struct.pack("<h", int(max(-1.0, min(1.0, sample)) * 32767)))
+        wf.writeframes(bytes(frames))
+    return buf.getvalue()

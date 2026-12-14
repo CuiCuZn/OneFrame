@@ -224,7 +224,10 @@ CREATE TABLE IF NOT EXISTS storyboard_shots (
   dialogue TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   ref_asset_ids TEXT NOT NULL DEFAULT '[]',
+  entity_ids TEXT NOT NULL DEFAULT '[]',
   hero_asset_id TEXT,
+  audio_asset_id TEXT,
+  last_frame_asset_id TEXT,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -274,6 +277,26 @@ CREATE TABLE IF NOT EXISTS canvases (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS project_entities (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  appearance TEXT NOT NULL DEFAULT '',
+  voice_id TEXT NOT NULL DEFAULT '',
+  voice_name TEXT NOT NULL DEFAULT '',
+  voice_speed REAL NOT NULL DEFAULT 1.0,
+  primary_asset_id TEXT,
+  sheet_asset_id TEXT,
+  meta TEXT NOT NULL DEFAULT '{}',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_unique ON project_entities(project_id, kind, name);
+CREATE INDEX IF NOT EXISTS idx_entities_project ON project_entities(project_id, kind, sort_order, created_at);
 
 CREATE TABLE IF NOT EXISTS library_items (
   id TEXT PRIMARY KEY,
@@ -895,6 +918,117 @@ def _migrate_v13(conn: sqlite3.Connection, source: Path | None = None) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
 
 
+def _migrate_v14(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v14 adds project_entities (RPS) and shot entity/audio/last_frame columns for D4."""
+
+    tables = {
+        row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    shot_cols = (
+        {row["name"] for row in conn.execute("PRAGMA table_info(storyboard_shots)")}
+        if "storyboard_shots" in tables
+        else set()
+    )
+    needs_upgrade = "project_entities" not in tables or not (
+        {"entity_ids", "audio_asset_id", "last_frame_asset_id"} <= shot_cols
+    )
+    if needs_upgrade:
+        _backup_copy(conn, source or config.DB_PATH, ".v13.bak")
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_entities (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL,
+          name TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          appearance TEXT NOT NULL DEFAULT '',
+          voice_id TEXT NOT NULL DEFAULT '',
+          voice_name TEXT NOT NULL DEFAULT '',
+          voice_speed REAL NOT NULL DEFAULT 1.0,
+          primary_asset_id TEXT,
+          sheet_asset_id TEXT,
+          meta TEXT NOT NULL DEFAULT '{}',
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
+    if "storyboard_shots" in tables:
+        if "entity_ids" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN entity_ids TEXT NOT NULL DEFAULT '[]'")
+        if "audio_asset_id" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN audio_asset_id TEXT")
+        if "last_frame_asset_id" not in shot_cols:
+            conn.execute("ALTER TABLE storyboard_shots ADD COLUMN last_frame_asset_id TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_unique ON project_entities(project_id, kind, name)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_entities_project ON project_entities(project_id, kind, sort_order, created_at)"
+    )
+
+
+def _migrate_v15(conn: sqlite3.Connection, source: Path | None = None) -> None:
+    """v15 adds ``channel_name`` to ``assets`` and backfills existing rows."""
+
+    asset_cols = set(_table_columns(conn, "assets"))
+    needs_column = "channel_name" not in asset_cols
+    schema_ver = scalar(conn, "SELECT v FROM app_meta WHERE k = 'schema_version'")
+    try:
+        current_ver = int(schema_ver or 0)
+    except (TypeError, ValueError):
+        current_ver = 0
+    if not needs_column and current_ver >= 15:
+        return
+
+    if needs_column:
+        _backup_copy(conn, source or config.DB_PATH, ".v14.bak")
+        conn.execute("ALTER TABLE assets ADD COLUMN channel_name TEXT NOT NULL DEFAULT ''")
+
+    conn.execute(
+        """
+        UPDATE assets
+        SET channel_name = (
+            SELECT j.channel_name FROM jobs j WHERE j.id = assets.job_id
+        )
+        WHERE (channel_name IS NULL OR channel_name = '')
+          AND job_id IS NOT NULL AND job_id != ''
+          AND EXISTS (
+            SELECT 1 FROM jobs j
+            WHERE j.id = assets.job_id AND j.channel_name IS NOT NULL AND j.channel_name != ''
+          )
+        """
+    )
+    conn.execute(
+        """
+        UPDATE assets
+        SET channel_name = (
+            SELECT c.name FROM models m
+            JOIN channels c ON c.id = m.channel_id
+            WHERE m.id = assets.model_id
+        )
+        WHERE (channel_name IS NULL OR channel_name = '')
+          AND model_id IS NOT NULL AND model_id != ''
+          AND EXISTS (
+            SELECT 1 FROM models m
+            JOIN channels c ON c.id = m.channel_id
+            WHERE m.id = assets.model_id AND c.name IS NOT NULL AND c.name != ''
+          )
+        """
+    )
+    empty_rows = rows(
+        conn, "SELECT id, meta FROM assets WHERE channel_name IS NULL OR channel_name = ''"
+    )
+    for row in empty_rows:
+        meta = loads(row.get("meta"), {})
+        cname = str(meta.get("channel") or "").strip()
+        if cname:
+            conn.execute("UPDATE assets SET channel_name = ? WHERE id = ?", (cname, row["id"]))
+
+
 def init_db() -> None:
     config.ensure_dirs()
     with connect() as conn:
@@ -909,7 +1043,7 @@ def init_db() -> None:
                 cur_ver = int(raw_ver or 0)
             except (TypeError, ValueError):
                 cur_ver = 0
-            if 0 < cur_ver < 13:
+            if 0 < cur_ver < 15:
                 _backup_copy(conn, config.DB_PATH, f".v{cur_ver}.bak")
         conn.executescript(SCHEMA)
         for key, value in config.DEFAULT_SETTINGS.items():
@@ -927,6 +1061,8 @@ def init_db() -> None:
         _migrate_v11(conn)
         _migrate_v12(conn)
         _migrate_v13(conn)
+        _migrate_v14(conn)
+        _migrate_v15(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_models_channel ON models(channel_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_root ON assets(root_id, version)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_assets_parent ON assets(parent_id)")
@@ -950,13 +1086,19 @@ def init_db() -> None:
             "CREATE INDEX IF NOT EXISTS idx_timeline_snapshots_tl ON timeline_snapshots(timeline_id, created_at DESC)"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_canvases_project ON canvases(project_id, updated_at DESC)")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_entities_unique ON project_entities(project_id, kind, name)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_entities_project ON project_entities(project_id, kind, sort_order, created_at)"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_group ON library_items(group_key)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_library_depth ON library_items(has_depth, kind)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_library_facets_lookup ON library_facets(field, level, value, item_id)"
         )
         conn.execute(
-            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '13') "
+            "INSERT INTO app_meta(k, v) VALUES ('schema_version', '15') "
             "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
         )
 

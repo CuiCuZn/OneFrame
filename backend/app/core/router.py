@@ -27,6 +27,7 @@ FEATURE_LABELS = {
     "negative": "反向提示词",
     "batch": "批量",
     "inpaint": "局部重绘",
+    "tts": "语音合成",
 }
 
 CHANNEL_FIELDS = """
@@ -148,19 +149,27 @@ def check(conn: sqlite3.Connection, model: dict[str, Any], req: GenRequest) -> N
         raise Unsupported(reason)
     if model["modality"] == "video" and req.count != 1:
         raise Unsupported("视频任务每次只能生成一个")
+    if model["modality"] == "audio" and req.count != 1:
+        raise Unsupported("语音配音任务每次只能生成一条")
     caps = model.get("caps", {})
+    features = set(caps.get("features", []))
     if req.refs:
         max_refs = int(caps.get("max_refs", 0))
         if max_refs <= 0:
             raise Unsupported("当前模型不支持参考图")
         if len(req.refs) > max_refs:
             raise Unsupported(f"当前模型最多接受 {max_refs} 张参考图")
+        roles = {str(ref.role or "reference") for ref in req.refs}
+        if "last_frame" in roles and "last_frame" not in features:
+            raise Unsupported("当前模型未开启尾帧能力（last_frame）")
+        if "first_frame" in roles and not ({"first_frame", "reference"} & features):
+            raise Unsupported("当前模型未开启首帧参考能力（first_frame）")
     max_count = int(caps.get("max_count", 1))
     if req.count > max_count:
         raise Unsupported(f"当前模型单次最多生成 {max_count} 张")
-    if req.negative and "negative" not in caps.get("features", []):
+    if req.negative and "negative" not in features:
         raise Unsupported("当前模型不支持反向提示词")
-    if req.params.get("seed") not in (None, "") and "seed" not in caps.get("features", []):
+    if req.params.get("seed") not in (None, "") and "seed" not in features:
         raise Unsupported("当前模型不支持随机种子")
     if model["modality"] == "image":
         aspect = str(req.params.get("aspect_ratio") or "1:1")
@@ -210,6 +219,11 @@ def quote_price(price: dict[str, Any], req: GenRequest) -> float | None:
             quantity = 0
         if quantity <= 0:
             return None
+    elif mode == "per_1k_chars":
+        chars = len((req.prompt or "").strip())
+        if chars <= 0:
+            return None
+        quantity = chars / 1000.0
     return round(amount * quantity, 4)
 
 

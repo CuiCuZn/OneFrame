@@ -18,7 +18,6 @@ import {
   Chip,
   EmptyState,
   Modal,
-  PageHead,
 } from "../components/ui";
 
 const STATUS_LABEL: Record<Job["status"], string> = {
@@ -175,21 +174,6 @@ export default function Records() {
 
   return (
     <>
-      <PageHead
-        eyebrow="Jobs"
-        title="生成记录"
-        description="每一次提交都在本地留档：模型、时间、耗时、价格、参数与失败原因；不只是成功的作品。"
-        actions={
-          <Button
-            variant="soft"
-            icon={<RefreshCw size={15} />}
-            onClick={() => void load(0)}
-          >
-            刷新
-          </Button>
-        }
-      />
-
       <div className="filter-bar">
         <Chip active={!status} onClick={() => setStatus("")}>
           全部 <span className="faint">{total}</span>
@@ -241,6 +225,14 @@ export default function Records() {
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
+        <Button
+          variant="soft"
+          size="sm"
+          icon={<RefreshCw size={14} />}
+          onClick={() => void load(0)}
+        >
+          刷新
+        </Button>
       </div>
 
       {loading && items.length === 0 ? (
@@ -261,9 +253,9 @@ export default function Records() {
           />
         </div>
       ) : (
-        <>
+        <div className="records-wrap">
           <div className="records panel">
-            <div className="record-row record-head">
+            <div className="record-row record-head" style={{ flex: "none" }}>
               <span />
               <span>任务</span>
               <span>状态</span>
@@ -271,47 +263,49 @@ export default function Records() {
               <span>耗时</span>
               <span>结果</span>
             </div>
-            {items.map((job) => (
-              <button className="record-row" key={job.id} onClick={() => void openDetail(job)}>
-                <span className={`job-dot ${job.status}`} />
-                <span className="record-main">
-                  <strong>
-                    {job.channel_name && (
-                      <span className="record-vendor-badge" title={`厂商：${job.channel_name}`}>
-                        {job.channel_name}
-                      </span>
-                    )}
-                    {job.project_id && (
-                      <span className="record-project-badge">
-                        {projects.find((p) => p.id === job.project_id)?.name || "项目"}
-                      </span>
-                    )}
-                    <span className="record-model-name">{job.model_name || "未命名模型"}</span>
-                    <em>{job.modality === "video" ? "视频" : "图像"}</em>
-                  </strong>
-                  <span className={job.error ? "record-error" : "record-prompt"}>
-                    {job.error || job.prompt || "（无提示词）"}
+            <div className="records-body">
+              {items.map((job) => (
+                <button className="record-row" key={job.id} onClick={() => void openDetail(job)}>
+                  <span className={`job-dot ${job.status}`} />
+                  <span className="record-main">
+                    <strong>
+                      {job.channel_name && (
+                        <span className="record-vendor-badge" title={`厂商：${job.channel_name}`}>
+                          {job.channel_name}
+                        </span>
+                      )}
+                      {job.project_id && (
+                        <span className="record-project-badge">
+                          {projects.find((p) => p.id === job.project_id)?.name || "项目"}
+                        </span>
+                      )}
+                      <span className="record-model-name">{job.model_name || "未命名模型"}</span>
+                      <em>{job.modality === "video" ? "视频" : "图像"}</em>
+                    </strong>
+                    <span className={job.error ? "record-error" : "record-prompt"}>
+                      {job.error || job.prompt || "（无提示词）"}
+                    </span>
                   </span>
-                </span>
-                <span>
-                  <Badge tone={STATUS_TONE[job.status]} dot={isActive(job.status)}>
-                    {STATUS_LABEL[job.status]}
-                  </Badge>
-                </span>
-                <span className="record-cell">{formatRelative(job.created_at)}</span>
-                <span className="record-cell">{elapsed(job)}</span>
-                <span className="record-cell">{job.asset_count} 个</span>
-              </button>
-            ))}
+                  <span>
+                    <Badge tone={STATUS_TONE[job.status]} dot={isActive(job.status)}>
+                      {STATUS_LABEL[job.status]}
+                    </Badge>
+                  </span>
+                  <span className="record-cell">{formatRelative(job.created_at)}</span>
+                  <span className="record-cell">{elapsed(job)}</span>
+                  <span className="record-cell">{job.asset_count} 个</span>
+                </button>
+              ))}
+            </div>
           </div>
           {items.length < total && (
-            <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
-              <Button variant="soft" loading={loading} onClick={() => void load(offset + PAGE_SIZE)}>
+            <div className="records-foot">
+              <Button variant="soft" size="sm" loading={loading} onClick={() => void load(offset + PAGE_SIZE)}>
                 加载更多（{items.length}/{total}）
               </Button>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {detail && (

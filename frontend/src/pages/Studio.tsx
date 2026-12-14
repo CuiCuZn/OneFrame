@@ -154,7 +154,7 @@ export default function Studio({ onGoModels }: Props) {
       }
       if (draft.model_id) {
         const target = models.find((item) => item.id === draft.model_id);
-        if (target) {
+        if (target && (target.modality === "image" || target.modality === "video")) {
           setModality(target.modality);
           setModelId(target.id);
         }
@@ -257,6 +257,7 @@ export default function Studio({ onGoModels }: Props) {
             library_id: item.id,
             variant,
             group_key: item.group_key,
+            gender: item.gender,
           },
         ];
         return next.slice(-6);
@@ -539,30 +540,67 @@ export default function Studio({ onGoModels }: Props) {
   const randomizeRefs = async () => {
     setRandomBusy(true);
     try {
-      const targets = [
+      const displayTargets = [
         { kind: "pose", role: "pose" },
         { kind: "costume", role: "costume" },
         { kind: "portrait", role: "character" },
-      ];
-      let next = [...refs];
-      for (const target of targets) {
+      ] as const;
+
+      // Determine gender anchor from any locked reference (character > costume > pose).
+      let targetGender = "";
+      let anchorMatchId = "";
+      for (const role of ["character", "costume", "pose"] as const) {
+        if (!locks[role]) continue;
+        const locked = refs.find((ref) => ref.role === role);
+        if (!locked) continue;
+        if (locked.gender === "male" || locked.gender === "female") {
+          targetGender = locked.gender;
+          break;
+        }
+        if (locked.library_id && !anchorMatchId) {
+          anchorMatchId = locked.library_id;
+        }
+      }
+
+      // Sample character (portrait) first when unlocked so pose & costume match its gender.
+      const sampleOrder = [
+        { kind: "portrait", role: "character" },
+        { kind: "pose", role: "pose" },
+        { kind: "costume", role: "costume" },
+      ] as const;
+      const pickedByRole: Record<string, RefSlot> = {};
+
+      for (const target of sampleOrder) {
         if (locks[target.role]) continue;
-        const item = await api.library.random({ kind: target.kind });
-        next = [
-          ...next.filter((ref) => ref.role !== target.role),
-          {
-            key: `lib-${item.id}-base`,
-            role: target.role,
-            name: item.title || item.category || "随机素材",
-            thumb: item.thumb_url,
-            library_id: item.id,
-            variant: "base" as const,
-            group_key: item.group_key,
-          },
-        ];
+        const item = await api.library.random({
+          kind: target.kind,
+          ...(targetGender ? { gender: targetGender } : anchorMatchId ? { match_id: anchorMatchId } : {}),
+        });
+        if (!targetGender && (item.gender === "male" || item.gender === "female")) {
+          targetGender = item.gender;
+        }
+        pickedByRole[target.role] = {
+          key: `lib-${item.id}-base`,
+          role: target.role,
+          name: item.title || item.category || "随机素材",
+          thumb: item.thumb_url,
+          library_id: item.id,
+          variant: "base" as const,
+          group_key: item.group_key,
+          gender: item.gender,
+        };
+      }
+
+      let next = [...refs];
+      for (const target of displayTargets) {
+        const picked = pickedByRole[target.role];
+        if (!picked) continue;
+        next = [...next.filter((ref) => ref.role !== target.role), picked];
       }
       setRefs(next.slice(-6));
-      toast("已随机搭配，锁定的槽位保持不变", "success");
+      const genderLabel =
+        targetGender === "male" ? "（男性）" : targetGender === "female" ? "（女性）" : "";
+      toast(`已随机搭配${genderLabel}，锁定的槽位保持不变`, "success");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "随机搭配失败", "error");
     } finally {
@@ -574,13 +612,18 @@ export default function Studio({ onGoModels }: Props) {
     try {
       const data = await api.assets.refs(asset.id);
       const pose = data.items.find((item) => item.role === "pose" && item.source === "library");
+      const character = data.items.find((item) => item.role === "character" && item.source === "library");
       let picked: LibraryItem | null = null;
       if (pose) {
         const variants = await api.library.variants(pose.id);
         picked = variants.items.find((item) => item.id !== pose.id) ?? null;
       }
       if (!picked) {
-        picked = await api.library.random({ kind: "pose", exclude: pose ? [pose.id] : [] });
+        picked = await api.library.random({
+          kind: "pose",
+          exclude: pose ? [pose.id] : [],
+          match_id: character?.id || pose?.id || "",
+        });
       }
       if (!picked) {
         toast("没有找到可替换的姿势", "error");
@@ -597,6 +640,7 @@ export default function Studio({ onGoModels }: Props) {
             library_id: picked!.id,
             variant: "base" as const,
             group_key: picked!.group_key,
+            gender: picked!.gender,
           },
         ].slice(-6),
       );
@@ -749,6 +793,23 @@ export default function Studio({ onGoModels }: Props) {
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "编排失败", "error");
     }
+  };
+
+  const hasComposerContent = Boolean(
+    prompt.trim() || negative.trim() || refs.length > 0 || style !== "none" || seed.trim(),
+  );
+
+  const clearComposer = () => {
+    if (!hasComposerContent) return;
+    setPrompt("");
+    setNegative("");
+    setNegativeOpen(false);
+    setRefs([]);
+    setLocks({});
+    setStyle("none");
+    setSeed("");
+    if (fileInput.current) fileInput.current.value = "";
+    toast("已清空提示词、参考图与预设风格");
   };
 
   const compositeSources = useMemo(
@@ -955,43 +1016,55 @@ export default function Studio({ onGoModels }: Props) {
               {model && model.available && availableModels.length > 0 && (
                 <Badge tone="neutral">{model.channel_name}</Badge>
               )}
-              {projects.length > 0 && (
-                <div className="studio-project-target">
-                  <select
-                    className="select select-compact"
-                    value={activeProjectId}
-                    onChange={(event) => {
-                      setActiveProjectId(event.target.value);
-                      setFolderId("");
-                    }}
-                    title="生成结果自动归属到所选项目"
-                  >
-                    <option value="">归属：未归类</option>
-                    {projects
-                      .filter((project) => project.status === "active" || project.id === activeProjectId)
-                      .map((project) => (
-                        <option key={project.id} value={project.id}>
-                          项目：{project.name}
-                        </option>
-                      ))}
-                  </select>
-                  {activeProject && projectFolders.length > 0 && (
+              <div className="composer-top-actions">
+                {projects.length > 0 && (
+                  <div className="studio-project-target">
                     <select
                       className="select select-compact"
-                      value={folderId}
-                      onChange={(event) => setFolderId(event.target.value)}
-                      title="生成结果保存到指定文件夹"
+                      value={activeProjectId}
+                      onChange={(event) => {
+                        setActiveProjectId(event.target.value);
+                        setFolderId("");
+                      }}
+                      title="生成结果自动归属到所选项目"
                     >
-                      <option value="">根目录</option>
-                      {projectFolders.map((folder) => (
-                        <option key={folder.id} value={folder.id}>
-                          📁 {folder.name}
-                        </option>
-                      ))}
+                      <option value="">归属：未归类</option>
+                      {projects
+                        .filter((project) => project.status === "active" || project.id === activeProjectId)
+                        .map((project) => (
+                          <option key={project.id} value={project.id}>
+                            项目：{project.name}
+                          </option>
+                        ))}
                     </select>
-                  )}
-                </div>
-              )}
+                    {activeProject && projectFolders.length > 0 && (
+                      <select
+                        className="select select-compact"
+                        value={folderId}
+                        onChange={(event) => setFolderId(event.target.value)}
+                        title="生成结果保存到指定文件夹"
+                      >
+                        <option value="">根目录</option>
+                        {projectFolders.map((folder) => (
+                          <option key={folder.id} value={folder.id}>
+                            📁 {folder.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  icon={<Trash2 size={13} />}
+                  disabled={!hasComposerContent}
+                  onClick={clearComposer}
+                  title="清空提示词、反向词、参考图与预设风格"
+                >
+                  一键清除
+                </Button>
+              </div>
             </div>
 
             {showRefs && (
@@ -1373,6 +1446,7 @@ export default function Studio({ onGoModels }: Props) {
             library_id: item.id,
             variant: variant ?? "base",
             group_key: item.group_key,
+            gender: item.gender,
           });
           setPickerOpen(false);
           toast(variant === "depth" ? "已加入深度图参考" : "已加入参考图", "success");

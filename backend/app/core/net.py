@@ -25,6 +25,9 @@ from ..errors import Conflict, ProviderError
 _DATA_URL_RE = re.compile(r"^data:([^;,]+)?(?:;[^,]*)?;base64,(.*)$", re.IGNORECASE | re.DOTALL)
 _ALIBABA_METADATA_NET = ipaddress.ip_network("100.100.100.200/32")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+# RFC 2544 benchmarking block, widely used as the Fake-IP DNS pool by local TUN proxies
+# (Clash / Mihomo / sing-box / Surge).
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 
 
 def decode_data_url(raw: str) -> tuple[bytes, str] | None:
@@ -95,6 +98,16 @@ def _is_public_global(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool
     return bool(ip.is_global)
 
 
+def _is_proxy_fake_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True for RFC 2544 IPs (198.18.0.0/15) returned by local TUN Fake-IP DNS."""
+    return isinstance(ip, ipaddress.IPv4Address) and ip in _FAKE_IP_NET
+
+
+def _is_local_hostname(host: str) -> bool:
+    lower = host.lower().rstrip(".")
+    return lower == "localhost" or lower.endswith(".localhost") or lower.endswith(".local")
+
+
 def is_local_or_private_url(raw: str | None) -> bool:
     """Return True if the configured channel base_url itself targets localhost or a private IP."""
     if not raw:
@@ -103,7 +116,7 @@ def is_local_or_private_url(raw: str | None) -> bool:
     host = (parts.hostname or "").lower()
     if not host:
         return False
-    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+    if _is_local_hostname(host) or host in ("127.0.0.1", "::1"):
         return True
     try:
         ip = _unwrap_ip(host)
@@ -142,10 +155,12 @@ def validate_url(
     if literal_ip is not None:
         ips = [literal_ip]
     elif skip_dns:
-        if not allow_private and parts.hostname.lower() in ("localhost",):
+        if not allow_private and _is_local_hostname(parts.hostname):
             raise error_cls("不允许访问内网或本机地址")
         return value
     else:
+        if not allow_private and _is_local_hostname(parts.hostname):
+            raise error_cls("不允许访问内网或本机地址")
         try:
             infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
         except OSError as exc:
@@ -161,6 +176,10 @@ def validate_url(
         if _is_metadata_or_unusable(ip):
             raise error_cls("不允许访问元数据或保留网络地址")
         if not allow_private and not _is_public_global(ip):
+            # Allow RFC 2544 Fake-IP addresses (198.18.0.0/15) only when resolved via DNS
+            # for a non-local hostname (used by local TUN proxies like Clash/Mihomo/sing-box).
+            if literal_ip is None and _is_proxy_fake_ip(ip):
+                continue
             raise error_cls("不允许访问内网或本机地址")
     return value
 

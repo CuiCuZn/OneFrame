@@ -751,7 +751,12 @@ class JobRunner:
                             conn, "SELECT id, hero_asset_id FROM storyboard_shots WHERE id = ?", (shot_id,)
                         )
                         if shot_row:
-                            role = "video" if kind == "video" else "keyframe"
+                            if kind == "audio":
+                                role = "audio"
+                            elif kind == "video":
+                                role = "video"
+                            else:
+                                role = "keyframe"
                             conn.execute(
                                 """
                                 INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
@@ -760,11 +765,108 @@ class JobRunner:
                                 """,
                                 (shot_id, asset_id, role, created_at),
                             )
-                            if not shot_row.get("hero_asset_id") or kind == "video":
+                            if kind == "audio":
+                                conn.execute(
+                                    "UPDATE storyboard_shots SET audio_asset_id = ?, updated_at = ? WHERE id = ?",
+                                    (asset_id, created_at, shot_id),
+                                )
+                            elif not shot_row.get("hero_asset_id") or kind == "video":
                                 conn.execute(
                                     "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
                                     (asset_id, created_at, shot_id),
                                 )
+                    entity_id = request.get("entity_id")
+                    entity_slot = request.get("entity_slot") or "primary"
+                    if entity_id and kind == "image":
+                        col = "sheet_asset_id" if entity_slot == "sheet" else "primary_asset_id"
+                        conn.execute(
+                            f"UPDATE project_entities SET {col} = ?, updated_at = ? WHERE id = ?",
+                            (asset_id, created_at, entity_id),
+                        )
+                    grid_split = request.get("grid_split")
+                    if isinstance(grid_split, dict) and kind == "image":
+                        g_rows = int(grid_split.get("rows") or 0)
+                        g_cols = int(grid_split.get("cols") or 0)
+                        g_shot_ids = [str(x) for x in (grid_split.get("shot_ids") or []) if x]
+                        src_path = storage.resolve_media(record["path"])
+                        if src_path and 1 <= g_rows <= 3 and 1 <= g_cols <= 3 and g_shot_ids:
+                            try:
+                                cells = list(range(min(len(g_shot_ids), g_rows * g_cols)))
+                                crops = storage.split_image(src_path, g_rows, g_cols, cells)
+                                for cell_idx, cell_bytes in crops:
+                                    target_sid = g_shot_ids[cell_idx]
+                                    shot_row = db.one(
+                                        conn,
+                                        "SELECT id, hero_asset_id FROM storyboard_shots WHERE id = ?",
+                                        (target_sid,),
+                                    )
+                                    if not shot_row:
+                                        continue
+                                    cell_rec = storage.save_output(cell_bytes, "image")
+                                    cell_asset_id = db.new_id()
+                                    r_i, c_i = divmod(cell_idx, g_cols)
+                                    conn.execute(
+                                        """
+                                        INSERT INTO assets
+                                          (id, kind, path, thumb_path, width, height, bytes, job_id, prompt,
+                                           model_id, model_name, channel_name, params, origin, meta,
+                                           parent_id, root_id, tool, version, project_id, folder_id, created_at)
+                                        VALUES (?, 'image', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'split', ?, ?, ?, 'storyboard_grid_split', 1, ?, ?, ?)
+                                        """,
+                                        (
+                                            cell_asset_id,
+                                            cell_rec["path"],
+                                            cell_rec.get("thumb_path"),
+                                            cell_rec.get("width"),
+                                            cell_rec.get("height"),
+                                            cell_rec.get("bytes"),
+                                            job_id,
+                                            request.get("prompt", ""),
+                                            request.get("model_id"),
+                                            request.get("model_name", ""),
+                                            target.channel_name,
+                                            db.dumps(request.get("params", {})),
+                                            db.dumps(
+                                                {
+                                                    "source_asset_id": asset_id,
+                                                    "grid": {
+                                                        "rows": g_rows,
+                                                        "columns": g_cols,
+                                                        "row": r_i,
+                                                        "col": c_i,
+                                                        "index": cell_idx,
+                                                    },
+                                                    "shot_id": target_sid,
+                                                }
+                                            ),
+                                            asset_id,
+                                            asset_id,
+                                            asset_project_id,
+                                            asset_folder_id,
+                                            created_at,
+                                        ),
+                                    )
+                                    conn.execute(
+                                        """
+                                        INSERT INTO shot_assets(shot_id, asset_id, role, created_at)
+                                        VALUES (?, ?, 'keyframe', ?)
+                                        ON CONFLICT(shot_id, asset_id) DO UPDATE SET role = excluded.role
+                                        """,
+                                        (target_sid, cell_asset_id, created_at),
+                                    )
+                                    hero_row = (
+                                        db.one(conn, "SELECT kind FROM assets WHERE id = ?", (shot_row["hero_asset_id"],))
+                                        if shot_row.get("hero_asset_id")
+                                        else None
+                                    )
+                                    if not hero_row or hero_row.get("kind") != "video":
+                                        conn.execute(
+                                            "UPDATE storyboard_shots SET hero_asset_id = ?, updated_at = ? WHERE id = ?",
+                                            (cell_asset_id, created_at, target_sid),
+                                        )
+                            except Exception:
+                                # Keep the full grid image even if automatic split fails
+                                pass
                     canvas_id = request.get("canvas_id")
                     canvas_node_id = request.get("canvas_node_id")
                     if canvas_id and canvas_node_id:
