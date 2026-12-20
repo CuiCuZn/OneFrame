@@ -72,8 +72,18 @@ export default function StudioLightbox({
   const isLocked = Boolean(asset.locked);
 
   return (
-    <div className="lightbox" onClick={onClose}>
-      <div className="lb-stage" onClick={(event) => event.stopPropagation()}>
+    <div
+      className="lightbox"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="lb-stage"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
         <button className="icon-btn lb-close" onClick={onClose} title="关闭">
           <X size={18} />
         </button>
@@ -105,7 +115,7 @@ export default function StudioLightbox({
           <img src={asset.url} alt="" />
         )}
       </div>
-      <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
+      <aside className="lb-side">
         <div>
           <h3>生成信息</h3>
           <div className="kv">

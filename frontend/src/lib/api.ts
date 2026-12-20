@@ -363,6 +363,8 @@ export const api = {
         style?: string;
         negative?: string;
         skip_existing?: boolean;
+        entity_ref_mode?: "primary" | "sheet";
+        inject_entity_appearance?: boolean;
       },
     ) =>
       request<{
@@ -526,6 +528,8 @@ export const api = {
         use_hero_as_first_frame?: boolean;
         use_last_frame?: boolean;
         style?: string;
+        entity_ref_mode?: "primary" | "sheet";
+        inject_entity_appearance?: boolean;
       },
     ) =>
       request<GenerateResult & { shot_id: string }>(
@@ -694,6 +698,11 @@ export const api = {
         "/api/assets/assign",
         json(body),
       ),
+    batchDelete: (assetIds: string[]) =>
+      request<{ deleted: number; deleted_ids: string[]; skipped_locked: number; missing: number }>(
+        "/api/assets/batch-delete",
+        json({ asset_ids: assetIds }),
+      ),
     get: (id: string) => request<Asset>(`/api/assets/${id}`),
     refs: (id: string) => request<{ items: AssetRef[] }>(`/api/assets/${id}/refs`),
     lineage: (id: string) => request<AssetLineage>(`/api/assets/${id}/lineage`),
@@ -779,6 +788,7 @@ export const api = {
       facets?: string[];
       favorite?: boolean;
       depth?: boolean;
+      group_poses?: boolean;
       limit?: number;
       offset?: number;
     } = {}) => {
@@ -791,7 +801,9 @@ export const api = {
         }
         query.set(key, String(value));
       });
-      return request<{ items: LibraryItem[]; total: number }>(`/api/library?${query.toString()}`);
+      return request<{ items: LibraryItem[]; total: number; raw_total?: number; grouped?: boolean }>(
+        `/api/library?${query.toString()}`,
+      );
     },
     random: (params: {
       kind?: string;

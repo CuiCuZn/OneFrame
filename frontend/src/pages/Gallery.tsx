@@ -3,7 +3,11 @@ import {
   Archive,
   Brush,
   Captions,
+  Check,
   CheckCircle2,
+  CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   FolderKanban,
@@ -68,6 +72,9 @@ export default function Gallery() {
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [detail, setDetail] = useState<Asset | null>(null);
   const [detailLineage, setDetailLineage] = useState<AssetLineage | null>(null);
   const [lineageTick, setLineageTick] = useState(0);
@@ -110,8 +117,95 @@ export default function Gallery() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [kind, favorite, adoptedOnly, lockedOnly, projectFilter, debouncedQuery]);
+
+  const toggleSelect = (asset: Asset) => {
+    if (asset.locked) {
+      toast("已锁定的不可变定稿不可删除，请先解锁", "info");
+      return;
+    }
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(asset.id)) next.delete(asset.id);
+      else next.add(asset.id);
+      return next;
+    });
+  };
+
+  const selectableItems = items.filter((item) => !item.locked);
+  const allSelected =
+    selectableItems.length > 0 && selectableItems.every((item) => selectedIds.has(item.id));
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(selectableItems.map((item) => item.id)));
+    }
+  };
+
+  const batchRemove = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    if (!window.confirm(`确定删除已选中的 ${ids.length} 件作品？此操作会同时删除本地文件，无法撤销。`)) {
+      return;
+    }
+    setBatchDeleting(true);
+    try {
+      const res = await api.assets.batchDelete(ids);
+      const removed = new Set(res.deleted_ids);
+      setItems((cur) => cur.filter((item) => !removed.has(item.id)));
+      setTotal((cur) => Math.max(0, cur - res.deleted));
+      setSelectedIds(new Set());
+      if (detail && removed.has(detail.id)) setDetail(null);
+      await refreshProjects();
+      if (res.skipped_locked > 0) {
+        toast(`已删除 ${res.deleted} 件，跳过 ${res.skipped_locked} 件已锁定定稿`, "info");
+      } else {
+        toast(`已删除 ${res.deleted} 件作品`, "success");
+      }
+      if (items.length - res.deleted <= 0) setSelectMode(false);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "批量删除失败", "error");
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
   const loadReqRef = useRef(0);
   useEsc(() => setDetail(null), Boolean(detail));
+
+  const detailIndex = detail ? items.findIndex((item) => item.id === detail.id) : -1;
+  const hasPrev = detailIndex > 0;
+  const hasNext = detailIndex >= 0 && detailIndex < items.length - 1;
+  const goPrev = useCallback(() => {
+    if (detailIndex > 0) setDetail(items[detailIndex - 1]);
+  }, [detailIndex, items]);
+  const goNext = useCallback(() => {
+    if (detailIndex >= 0 && detailIndex < items.length - 1) setDetail(items[detailIndex + 1]);
+  }, [detailIndex, items]);
+
+  const anySubModalOpen = Boolean(
+    compare || comparePick || inpaintAsset || refineAsset || splitAsset || characterAsset || videoToolsAsset || audioSubAsset,
+  );
+  useEffect(() => {
+    if (!detail || anySubModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        goPrev();
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        goNext();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detail, anySubModalOpen, goPrev, goNext]);
 
   const load = useCallback(
     async (nextOffset = 0) => {
@@ -427,6 +521,19 @@ export default function Gallery() {
           </select>
         )}
         <div className="spacer" />
+        <Button
+          size="sm"
+          variant={selectMode ? "primary" : "soft"}
+          icon={<CheckSquare size={14} />}
+          onClick={() => {
+            setSelectMode((prev) => {
+              if (prev) setSelectedIds(new Set());
+              return !prev;
+            });
+          }}
+        >
+          {selectMode ? "退出多选" : "批量选择"}
+        </Button>
         <div className="search">
           <Search size={15} />
           <input
@@ -437,6 +544,36 @@ export default function Gallery() {
           />
         </div>
       </div>
+
+      {selectMode && (
+        <div className="gallery-batch-bar">
+          <span className="faint" style={{ fontSize: 12.5 }}>
+            已选 <strong style={{ color: "var(--text)" }}>{selectedIds.size}</strong> 项
+            {items.length > selectableItems.length
+              ? `（已锁定 ${items.length - selectableItems.length} 项不可删）`
+              : ""}
+          </span>
+          <Button size="sm" variant="ghost" onClick={toggleSelectAll} disabled={selectableItems.length === 0}>
+            {allSelected ? "取消全选" : `全选当前 (${selectableItems.length})`}
+          </Button>
+          {selectedIds.size > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+              清空
+            </Button>
+          )}
+          <div className="spacer" />
+          <Button
+            size="sm"
+            variant="danger"
+            icon={<Trash2 size={14} />}
+            loading={batchDeleting}
+            disabled={selectedIds.size === 0}
+            onClick={() => void batchRemove()}
+          >
+            批量删除{selectedIds.size > 0 ? ` (${selectedIds.size})` : ""}
+          </Button>
+        </div>
+      )}
 
       {loading && items.length === 0 ? (
         <div className="loading-row">
@@ -458,11 +595,13 @@ export default function Gallery() {
       ) : (
         <div className="page-scroll">
           <div className="gallery-grid">
-            {items.map((asset) => (
+            {items.map((asset) => {
+              const isSelected = selectedIds.has(asset.id);
+              return (
               <div
-                className={`asset-card ${asset.kind === "video" ? "is-video" : ""}`}
+                className={`asset-card ${asset.kind === "video" ? "is-video" : ""} ${selectMode ? "is-select-mode" : ""} ${isSelected ? "is-selected" : ""}`}
                 key={asset.id}
-                onClick={() => setDetail(asset)}
+                onClick={() => (selectMode ? toggleSelect(asset) : setDetail(asset))}
               >
                 <div className="media">
                   {asset.kind === "audio" ? (
@@ -472,6 +611,14 @@ export default function Gallery() {
                     </div>
                   ) : (
                     <img src={asset.thumb_url} alt="" loading="lazy" />
+                  )}
+                  {selectMode && (
+                    <span
+                      className={`select-check-pill ${isSelected ? "is-checked" : ""} ${asset.locked ? "is-locked" : ""}`}
+                      title={asset.locked ? "已锁定不可删" : isSelected ? "取消选中" : "选中"}
+                    >
+                      {isSelected ? <Check size={13} /> : asset.locked ? <Lock size={11} /> : null}
+                    </span>
                   )}
                   {asset.locked ? (
                     <span className="locked-pill">
@@ -523,7 +670,8 @@ export default function Gallery() {
                   </a>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
           {items.length < total && (
             <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
@@ -536,11 +684,48 @@ export default function Gallery() {
       )}
 
       {detail && (
-        <div className="lightbox" onClick={() => setDetail(null)}>
-          <div className="lb-stage" onClick={(event) => event.stopPropagation()}>
+        <div
+          className="lightbox"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setDetail(null);
+          }}
+        >
+          <div
+            className="lb-stage"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setDetail(null);
+            }}
+          >
             <button className="icon-btn lb-close" onClick={() => setDetail(null)} title="关闭">
               <X size={18} />
             </button>
+            {detailIndex >= 0 && items.length > 1 && (
+              <>
+                <span className="lb-counter">
+                  {detailIndex + 1} / {items.length}
+                </span>
+                <button
+                  type="button"
+                  className="lb-nav prev"
+                  onClick={goPrev}
+                  disabled={!hasPrev}
+                  title="上一张（←）"
+                  aria-label="上一张"
+                >
+                  <ChevronLeft size={20} />
+                </button>
+                <button
+                  type="button"
+                  className="lb-nav next"
+                  onClick={goNext}
+                  disabled={!hasNext}
+                  title="下一张（→）"
+                  aria-label="下一张"
+                >
+                  <ChevronRight size={20} />
+                </button>
+              </>
+            )}
             {detail.kind === "video" ? (
               <video
                 key={`${detail.id}-${detailSubtitles[0]?.vtt_url ?? "none"}`}
@@ -573,7 +758,7 @@ export default function Gallery() {
               <img src={detail.url} alt="" />
             )}
           </div>
-          <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
+          <aside className="lb-side">
             <div>
               <div className="row" style={{ marginBottom: 8 }}>
                 <Badge tone={detail.kind === "video" || detail.kind === "audio" ? "accent" : "neutral"}>

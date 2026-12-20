@@ -46,6 +46,39 @@ import type {
 } from "../lib/types";
 import { Badge, Button, Chip, EmptyState, Field, IconButton, Modal } from "../components/ui";
 
+const DIRECTOR_PREFS_KEY = "oneframe.director.prefs.v1";
+
+interface DirectorPrefs {
+  imageModelId?: string;
+  videoModelId?: string;
+  audioModelId?: string;
+  aspectRatio?: string;
+  entityRefMode?: "primary" | "sheet";
+  injectAppearance?: boolean;
+  entitiesOpen?: boolean;
+  activeSceneByProject?: Record<string, string>;
+}
+
+function readDirectorPrefs(): DirectorPrefs {
+  try {
+    const raw = window.localStorage.getItem(DIRECTOR_PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as DirectorPrefs) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDirectorPrefs(patch: Partial<DirectorPrefs>): void {
+  try {
+    const next = { ...readDirectorPrefs(), ...patch };
+    window.localStorage.setItem(DIRECTOR_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
 function fmtSeconds(ms: number): string {
   const sec = Math.max(0, ms) / 1000;
   if (sec < 60) return `${sec.toFixed(1)}s`;
@@ -75,22 +108,32 @@ export default function Director({
     return projects.find((p) => p.status === "active")?.id ?? projects[0]?.id ?? "";
   }, [activeProjectId, projects]);
 
+  const initialPrefs = useMemo(() => readDirectorPrefs(), []);
   const [board, setBoard] = useState<StoryboardData | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeSceneId, setActiveSceneId] = useState("");
-  const [imageModelId, setImageModelId] = useState("");
-  const [videoModelId, setVideoModelId] = useState("");
-  const [audioModelId, setAudioModelId] = useState("");
-  const [aspectRatio, setAspectRatio] = useState("16:9");
+  const [imageModelId, setImageModelId] = useState(initialPrefs.imageModelId ?? "");
+  const [videoModelId, setVideoModelId] = useState(initialPrefs.videoModelId ?? "");
+  const [audioModelId, setAudioModelId] = useState(initialPrefs.audioModelId ?? "");
+  const [aspectRatio, setAspectRatio] = useState(initialPrefs.aspectRatio ?? "16:9");
+  const [entityRefMode, setEntityRefMode] = useState<"primary" | "sheet">(
+    initialPrefs.entityRefMode === "sheet" ? "sheet" : "primary",
+  );
+  const [injectAppearance, setInjectAppearance] = useState(
+    initialPrefs.injectAppearance !== undefined ? Boolean(initialPrefs.injectAppearance) : true,
+  );
 
   const [importModal, setImportModal] = useState<{ open: boolean; mode: "ai" | "fountain" | "novel" }>({
     open: false,
     mode: "ai",
   });
   const [sceneModal, setSceneModal] = useState<{ open: boolean; scene?: StoryScene }>({ open: false });
-  const [entityModal, setEntityModal] = useState<{ open: boolean; entity?: ProjectEntity }>({ open: false });
+  const [entityModal, setEntityModal] = useState<{ open: boolean; entity?: ProjectEntity; initialKind?: ProjectEntityKind }>({ open: false });
+  const [entityDetailId, setEntityDetailId] = useState<string | null>(null);
   const [entityKindFilter, setEntityKindFilter] = useState<"" | ProjectEntityKind>("");
-  const [entitiesOpen, setEntitiesOpen] = useState(true);
+  const [entitiesOpen, setEntitiesOpen] = useState(
+    initialPrefs.entitiesOpen !== undefined ? Boolean(initialPrefs.entitiesOpen) : true,
+  );
   const [extractingEntities, setExtractingEntities] = useState(false);
   const [planningScene, setPlanningScene] = useState(false);
   const [dubbingScene, setDubbingScene] = useState(false);
@@ -124,16 +167,47 @@ export default function Director({
   }, []);
 
   useEffect(() => {
-    if (!imageModelId && imageModels[0]) setImageModelId(imageModels[0].id);
+    if (imageModels.length === 0) return;
+    if (!imageModelId || !imageModels.some((m) => m.id === imageModelId)) {
+      setImageModelId(imageModels[0].id);
+    }
   }, [imageModelId, imageModels]);
 
   useEffect(() => {
-    if (!videoModelId && videoModels[0]) setVideoModelId(videoModels[0].id);
+    if (videoModels.length === 0) return;
+    if (!videoModelId || !videoModels.some((m) => m.id === videoModelId)) {
+      setVideoModelId(videoModels[0].id);
+    }
   }, [videoModelId, videoModels]);
 
   useEffect(() => {
-    if (!audioModelId && audioModels[0]) setAudioModelId(audioModels[0].id);
+    if (audioModels.length === 0) return;
+    if (!audioModelId || !audioModels.some((m) => m.id === audioModelId)) {
+      setAudioModelId(audioModels[0].id);
+    }
   }, [audioModelId, audioModels]);
+
+  useEffect(() => {
+    saveDirectorPrefs({
+      imageModelId,
+      videoModelId,
+      audioModelId,
+      aspectRatio,
+      entityRefMode,
+      injectAppearance,
+      entitiesOpen,
+    });
+  }, [imageModelId, videoModelId, audioModelId, aspectRatio, entityRefMode, injectAppearance, entitiesOpen]);
+
+  useEffect(() => {
+    if (!resolvedProjectId || !activeSceneId) return;
+    const prevMap = readDirectorPrefs().activeSceneByProject ?? {};
+    if (prevMap[resolvedProjectId] !== activeSceneId) {
+      saveDirectorPrefs({
+        activeSceneByProject: { ...prevMap, [resolvedProjectId]: activeSceneId },
+      });
+    }
+  }, [resolvedProjectId, activeSceneId]);
 
   const loadBoard = useCallback(
     async (silent = false) => {
@@ -147,6 +221,8 @@ export default function Director({
         setBoard(data);
         setActiveSceneId((current) => {
           if (current && data.scenes.some((s) => s.id === current)) return current;
+          const remembered = readDirectorPrefs().activeSceneByProject?.[resolvedProjectId];
+          if (remembered && data.scenes.some((s) => s.id === remembered)) return remembered;
           return data.scenes[0]?.id ?? "";
         });
       } catch (error) {
@@ -296,6 +372,8 @@ export default function Director({
         aspect_ratio: aspectRatio,
         use_hero_as_first_frame: modality === "video",
         use_last_frame: modality === "video" && useLastFrame && Boolean(shot.last_frame_asset_id),
+        entity_ref_mode: entityRefMode,
+        inject_entity_appearance: injectAppearance,
       });
       setPendingJobs((current) => ({ ...current, [shot.id]: res.job_id }));
       void refreshActiveJobs();
@@ -594,41 +672,12 @@ export default function Director({
         <div className="loading-row">
           <Loader2 size={16} className="spin" /> 正在读取剧本与分镜…
         </div>
-      ) : !board || board.scenes.length === 0 ? (
-        <div className="panel">
-          <EmptyState
-            icon={<BookOpen size={22} />}
-            title="该项目还没有剧本或场次"
-            description="可以一键导入 Fountain 剧本或小说段落自动拆分场次与初始镜头，也可以手动创建第一场。"
-            action={
-              <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-                <Button
-                  variant="primary"
-                  icon={<Bot size={15} />}
-                  onClick={() => setImportModal({ open: true, mode: "ai" })}
-                >
-                  AI 智能拆剧本
-                </Button>
-                <Button
-                  variant="soft"
-                  icon={<FileUp size={15} />}
-                  onClick={() => setImportModal({ open: true, mode: "fountain" })}
-                >
-                  导入剧本 / 小说
-                </Button>
-                <Button variant="ghost" icon={<Plus size={15} />} onClick={() => setSceneModal({ open: true })}>
-                  手动新建场次
-                </Button>
-              </div>
-            }
-          />
-        </div>
       ) : (
         <>
-          <section className="panel" style={{ flex: "none", marginBottom: 10, padding: "10px 14px" }}>
-            <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <section className="panel" style={{ flex: "none", width: "100%", minWidth: 0, maxWidth: "100%", boxSizing: "border-box", marginBottom: 10, padding: "10px 14px" }}>
+            <div className="row" style={{ gap: 8, flexWrap: "wrap", minWidth: 0 }}>
               <strong style={{ fontSize: 13 }}>
-                项目 RPS 资产库（角色 / 场景 / 道具 · {board.entities?.length ?? 0}）
+                项目 RPS 资产库（角色 / 场景 / 道具 · {board?.entities?.length ?? 0}）
               </strong>
               <Chip active={entityKindFilter === ""} onClick={() => setEntityKindFilter("")}>
                 全部
@@ -648,12 +697,27 @@ export default function Director({
                 variant="soft"
                 icon={<Wand2 size={13} />}
                 loading={extractingEntities}
+                disabled={!board || board.scene_count === 0}
+                title={board && board.scene_count > 0 ? "从已导入剧本自动提取角色、场景和道具" : "请先导入剧本或新建场次，或直接点击右侧「新建资产」"}
                 onClick={() => void extractProjectEntities()}
               >
                 从剧本自动提取
               </Button>
-              <Button size="sm" variant="ghost" icon={<Plus size={13} />} onClick={() => setEntityModal({ open: true })}>
-                新建资产
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Plus size={13} />}
+                onClick={() =>
+                  setEntityModal({ open: true, initialKind: entityKindFilter || "character" })
+                }
+              >
+                {entityKindFilter === "scene"
+                  ? "新建场景"
+                  : entityKindFilter === "prop"
+                    ? "新建道具"
+                    : entityKindFilter === "character"
+                      ? "新建角色"
+                      : "新建资产"}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setEntitiesOpen((v) => !v)}>
                 {entitiesOpen ? "收起" : "展开"}
@@ -662,13 +726,13 @@ export default function Director({
 
             {entitiesOpen && (
               <div style={{ marginTop: 10, maxHeight: 220, overflowY: "auto", paddingRight: 2 }}>
-                {(board.entities ?? []).filter((e) => !entityKindFilter || e.kind === entityKindFilter).length === 0 ? (
+                {(board?.entities ?? []).filter((e) => !entityKindFilter || e.kind === entityKindFilter).length === 0 ? (
                   <p className="panel-hint" style={{ margin: 0 }}>
-                    暂无实体资产。点击「从剧本自动提取」可按 角色 / 场景 / 道具 建立固定档案，生成定妆图后在分镜中一键勾选绑定，自动保持多镜人物与场景一致。
+                    暂无{entityKindFilter === "character" ? "角色" : entityKindFilter === "scene" ? "场景" : entityKindFilter === "prop" ? "道具" : "实体"}资产。点击右上角「新建资产」（可在弹窗切换 角色 / 场景 / 道具），或导入剧本后点「从剧本自动提取」。
                   </p>
                 ) : (
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))", gap: 10 }}>
-                    {(board.entities ?? [])
+                    {(board?.entities ?? [])
                       .filter((e) => !entityKindFilter || e.kind === entityKindFilter)
                       .map((ent) => {
                         const thumb = ent.primary_asset?.thumb_url || ent.sheet_asset?.thumb_url || "";
@@ -687,11 +751,24 @@ export default function Director({
                               background: "var(--surface-2, var(--surface))",
                             }}
                           >
-                            <div className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              className="row"
+                              style={{ gap: 8, alignItems: "flex-start", cursor: "pointer", minWidth: 0 }}
+                              title="点击查看详情与大图"
+                              onClick={() => setEntityDetailId(ent.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setEntityDetailId(ent.id);
+                                }
+                              }}
+                            >
                               {thumb ? (
                                 <img
                                   src={thumb}
-                                  alt=""
+                                  alt={ent.name}
                                   style={{ width: 46, height: 46, borderRadius: 6, objectFit: "cover", flexShrink: 0 }}
                                 />
                               ) : (
@@ -724,6 +801,9 @@ export default function Director({
                                   <Badge tone={ent.kind === "character" ? "accent" : ent.kind === "scene" ? "ok" : "neutral"}>
                                     {ent.kind === "character" ? "角色" : ent.kind === "scene" ? "场景" : "道具"}
                                   </Badge>
+                                  {ent.sheet_asset && (
+                                    <Badge tone="ok">{ent.kind === "character" ? "五视图" : "四视图"}</Badge>
+                                  )}
                                 </div>
                                 <div className="faint" style={{ fontSize: 11, marginTop: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                                   {ent.appearance || ent.summary || "待补充视觉设定"}
@@ -772,6 +852,36 @@ export default function Director({
             )}
           </section>
 
+          {!board || board.scenes.length === 0 ? (
+            <div className="panel">
+              <EmptyState
+                icon={<BookOpen size={22} />}
+                title="该项目还没有剧本或场次"
+                description="可以先在上方「项目 RPS 资产库」创建角色 / 场景 / 道具并生成定妆图，也可以直接导入 Fountain 剧本或小说段落自动拆分场次。"
+                action={
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
+                    <Button
+                      variant="primary"
+                      icon={<Bot size={15} />}
+                      onClick={() => setImportModal({ open: true, mode: "ai" })}
+                    >
+                      AI 智能拆剧本
+                    </Button>
+                    <Button
+                      variant="soft"
+                      icon={<FileUp size={15} />}
+                      onClick={() => setImportModal({ open: true, mode: "fountain" })}
+                    >
+                      导入剧本 / 小说
+                    </Button>
+                    <Button variant="ghost" icon={<Plus size={15} />} onClick={() => setSceneModal({ open: true })}>
+                      手动新建场次
+                    </Button>
+                  </div>
+                }
+              />
+            </div>
+          ) : (
           <div className="director-layout">
           <aside className="director-scenes panel">
             <div className="section-bar" style={{ marginBottom: 8 }}>
@@ -912,6 +1022,28 @@ export default function Director({
                     <option value="3:2">3:2 电影感</option>
                     <option value="1:1">1:1 方形</option>
                   </select>
+                  <select
+                    className="select"
+                    style={{ width: 138 }}
+                    value={entityRefMode}
+                    onChange={(e) => setEntityRefMode(e.target.value as "primary" | "sheet")}
+                    title="生成分镜时优先注入的 RPS 资产参考图类型（无对应视图时自动回退）"
+                  >
+                    <option value="primary">资产参考：主图</option>
+                    <option value="sheet">资产参考：多视图</option>
+                  </select>
+                  <label
+                    className="row"
+                    style={{ gap: 5, fontSize: 12, cursor: "pointer", whiteSpace: "nowrap" }}
+                    title="生首帧或无首帧参考生视频时，自动把已绑定角色/道具的固定外观描述追加到提示词"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={injectAppearance}
+                      onChange={(e) => setInjectAppearance(e.target.checked)}
+                    />
+                    自动锚定外观词
+                  </label>
 
                   <span className="spacer" />
 
@@ -1044,13 +1176,31 @@ export default function Director({
             )}
           </section>
         </div>
+          )}
         </>
       )}
+
+      <EntityDetailModal
+        projectId={resolvedProjectId}
+        entity={entityDetailId ? (board?.entities ?? []).find((e) => e.id === entityDetailId) ?? null : null}
+        busyPrimary={Boolean(entityDetailId && pendingJobs[`entity:${entityDetailId}:primary`])}
+        busySheet={Boolean(entityDetailId && pendingJobs[`entity:${entityDetailId}:sheet`])}
+        onClose={() => setEntityDetailId(null)}
+        onEdit={(ent) => {
+          setEntityDetailId(null);
+          setEntityModal({ open: true, entity: ent });
+        }}
+        onGenerate={(ent, mode) => void generateEntityAsset(ent, mode)}
+        onBound={async () => {
+          await loadBoard(true);
+        }}
+      />
 
       <EntityFormModal
         open={entityModal.open}
         projectId={resolvedProjectId}
         entity={entityModal.entity}
+        initialKind={entityModal.initialKind}
         voices={voices}
         onClose={() => setEntityModal({ open: false })}
         onSaved={async () => {
@@ -1090,6 +1240,8 @@ export default function Director({
         defaultImageModelId={imageModelId}
         defaultVideoModelId={videoModelId}
         defaultAspectRatio={aspectRatio}
+        defaultEntityRefMode={entityRefMode}
+        defaultInjectAppearance={injectAppearance}
         onClose={() => setBatchModal((cur) => ({ ...cur, open: false }))}
         onQueued={(items) => {
           setPendingJobs((current) => {
@@ -1680,6 +1832,8 @@ function BatchGenerateModal({
   defaultImageModelId,
   defaultVideoModelId,
   defaultAspectRatio,
+  defaultEntityRefMode,
+  defaultInjectAppearance,
   onClose,
   onQueued,
 }: {
@@ -1692,6 +1846,8 @@ function BatchGenerateModal({
   defaultImageModelId: string;
   defaultVideoModelId: string;
   defaultAspectRatio: string;
+  defaultEntityRefMode: "primary" | "sheet";
+  defaultInjectAppearance: boolean;
   onClose: () => void;
   onQueued: (items: { shot_id: string; job_id: string }[]) => void;
 }) {
@@ -1703,6 +1859,8 @@ function BatchGenerateModal({
   const [resolution, setResolution] = useState("1K");
   const [duration, setDuration] = useState("");
   const [skipExisting, setSkipExisting] = useState(true);
+  const [entityRefMode, setEntityRefMode] = useState<"primary" | "sheet">(defaultEntityRefMode);
+  const [injectAppearance, setInjectAppearance] = useState(defaultInjectAppearance);
   const [busy, setBusy] = useState(false);
 
   const list = mode === "keyframes" ? imageModels : videoModels;
@@ -1712,6 +1870,8 @@ function BatchGenerateModal({
     if (!open) return;
     setMode(initialMode);
     setAspectRatio(defaultAspectRatio);
+    setEntityRefMode(defaultEntityRefMode);
+    setInjectAppearance(defaultInjectAppearance);
     setScope("all");
     setSkipExisting(true);
     setDuration("");
@@ -1720,7 +1880,17 @@ function BatchGenerateModal({
         ? defaultImageModelId || imageModels[0]?.id || ""
         : defaultVideoModelId || videoModels[0]?.id || "";
     setModelId(nextId);
-  }, [open, initialMode, defaultAspectRatio, defaultImageModelId, defaultVideoModelId, imageModels, videoModels]);
+  }, [
+    open,
+    initialMode,
+    defaultAspectRatio,
+    defaultEntityRefMode,
+    defaultInjectAppearance,
+    defaultImageModelId,
+    defaultVideoModelId,
+    imageModels,
+    videoModels,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -1751,6 +1921,8 @@ function BatchGenerateModal({
         resolution,
         duration: mode === "videos" && duration ? Number(duration) : null,
         skip_existing: skipExisting,
+        entity_ref_mode: entityRefMode,
+        inject_entity_appearance: injectAppearance,
       });
       if (res.queued === 0) {
         const firstReason = res.skipped_items[0]?.reason;
@@ -1862,6 +2034,29 @@ function BatchGenerateModal({
           </select>
         </Field>
       )}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 10 }}>
+        <Field label="RPS 资产参考图" hint="侧脸/背面镜头可切换为多视图设定卡">
+          <select
+            className="select"
+            value={entityRefMode}
+            onChange={(e) => setEntityRefMode(e.target.value as "primary" | "sheet")}
+          >
+            <option value="primary">优先主图（白底正面）</option>
+            <option value="sheet">优先多视图（五视图 / 四视图）</option>
+          </select>
+        </Field>
+        <div className="row" style={{ alignItems: "flex-end", paddingBottom: 8 }}>
+          <label className="row" style={{ gap: 8, fontSize: 12.5, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={injectAppearance}
+              onChange={(e) => setInjectAppearance(e.target.checked)}
+            />
+            自动追加角色/道具外观锚点词
+          </label>
+        </div>
+      </div>
 
       <label className="row" style={{ gap: 8, marginTop: 10, fontSize: 12.5, cursor: "pointer" }}>
         <input
@@ -2506,10 +2701,413 @@ function ShotCandidatesModal({
   );
 }
 
+function EntityDetailModal({
+  projectId,
+  entity,
+  busyPrimary,
+  busySheet,
+  onClose,
+  onEdit,
+  onGenerate,
+  onBound,
+}: {
+  projectId: string;
+  entity: ProjectEntity | null;
+  busyPrimary: boolean;
+  busySheet: boolean;
+  onClose: () => void;
+  onEdit: (entity: ProjectEntity) => void;
+  onGenerate: (entity: ProjectEntity, mode: "primary" | "sheet") => void;
+  onBound: () => Promise<void>;
+}) {
+  const { toast } = useStore();
+  const [pickSlot, setPickSlot] = useState<"primary" | "sheet" | null>(null);
+  const [scope, setScope] = useState<"project" | "all">("project");
+  const [pool, setPool] = useState<Asset[]>([]);
+  const [loadingPool, setLoadingPool] = useState(false);
+  const [bindingId, setBindingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPickSlot(null);
+    setScope("project");
+  }, [entity?.id]);
+
+  useEffect(() => {
+    if (!pickSlot || !entity) return;
+    setLoadingPool(true);
+    const params = scope === "project" ? { project_id: projectId, limit: 80 } : { limit: 80 };
+    api.assets
+      .list(params)
+      .then((res) => setPool(res.items.filter((i) => i.kind === "image")))
+      .catch(() => setPool([]))
+      .finally(() => setLoadingPool(false));
+  }, [pickSlot, scope, projectId, entity]);
+
+  if (!entity) return null;
+  const kindLabel = entity.kind === "character" ? "角色" : entity.kind === "scene" ? "场景" : "道具";
+  const sheetLabel = entity.kind === "character" ? "五视图设定卡" : "四视图设计稿";
+
+  const bindAsset = async (slot: "primary" | "sheet", assetId: string | null) => {
+    setBindingId(assetId ?? "clear");
+    try {
+      await api.entities.patch(
+        projectId,
+        entity.id,
+        slot === "primary" ? { primary_asset_id: assetId } : { sheet_asset_id: assetId },
+      );
+      await onBound();
+      const slotName = slot === "primary" ? "主图" : sheetLabel;
+      toast(assetId ? `已将该图片设为「${entity.name}」的${slotName}` : `已解除${slotName}绑定`, "success");
+      setPickSlot(null);
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : "绑定失败", "error");
+    } finally {
+      setBindingId(null);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(entity)}
+      title={`${kindLabel}详情 · ${entity.name}`}
+      subtitle={entity.summary || `查看${kindLabel}定妆图、多视图设定与完整视觉描述`}
+      onClose={onClose}
+      width={860}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            关闭
+          </Button>
+          <Button variant="soft" icon={<Pencil size={13} />} onClick={() => onEdit(entity)}>
+            编辑设定
+          </Button>
+          <Button
+            variant="soft"
+            loading={busyPrimary}
+            onClick={() => onGenerate(entity, "primary")}
+          >
+            {entity.primary_asset ? "重新生成主图" : "生成主图"}
+          </Button>
+          {entity.kind !== "prop" && (
+            <Button
+              variant="primary"
+              loading={busySheet}
+              onClick={() => onGenerate(entity, "sheet")}
+            >
+              {entity.sheet_asset ? `重新生成${entity.kind === "character" ? "五视图" : "四视图"}` : `生成${entity.kind === "character" ? "五视图" : "四视图"}`}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: entity.kind === "prop" ? "1fr" : "repeat(auto-fit, minmax(300px, 1fr))",
+          gap: 14,
+          marginBottom: 14,
+        }}
+      >
+        <div
+          style={{
+            border: `1px solid ${pickSlot === "primary" ? "var(--accent)" : "var(--line)"}`,
+            borderRadius: 10,
+            padding: 10,
+            background: "var(--surface-2, var(--surface))",
+          }}
+        >
+          <div className="row" style={{ marginBottom: 8, gap: 6, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 12.5 }}>主图</strong>
+            <span className="spacer" />
+            <Button
+              size="sm"
+              variant={pickSlot === "primary" ? "primary" : "soft"}
+              icon={<Images size={12} />}
+              onClick={() => setPickSlot((cur) => (cur === "primary" ? null : "primary"))}
+            >
+              从已有选择
+            </Button>
+            {entity.primary_asset && (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  loading={bindingId === "clear" && pickSlot === "primary"}
+                  onClick={() => void bindAsset("primary", null)}
+                >
+                  解绑
+                </Button>
+                <a
+                  className="btn btn-ghost btn-sm"
+                  href={entity.primary_asset.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Download size={12} /> 原图
+                </a>
+              </>
+            )}
+          </div>
+          {entity.primary_asset ? (
+            <a href={entity.primary_asset.url} target="_blank" rel="noreferrer" style={{ display: "block" }}>
+              <img
+                src={entity.primary_asset.url}
+                alt={`${entity.name} 主图`}
+                style={{
+                  width: "100%",
+                  maxHeight: 380,
+                  objectFit: "contain",
+                  borderRadius: 8,
+                  background: "var(--bg)",
+                  display: "block",
+                }}
+              />
+            </a>
+          ) : (
+            <div
+              className="faint"
+              style={{
+                height: 220,
+                borderRadius: 8,
+                border: "1px dashed var(--line)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                fontSize: 12.5,
+              }}
+            >
+              <span>{busyPrimary ? "主图生成中…" : "尚未绑定主图"}</span>
+              <Button
+                size="sm"
+                variant="soft"
+                icon={<Images size={12} />}
+                onClick={() => setPickSlot("primary")}
+              >
+                从已生成作品中选择
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {entity.kind !== "prop" && (
+          <div
+            style={{
+              border: `1px solid ${pickSlot === "sheet" ? "var(--accent)" : "var(--line)"}`,
+              borderRadius: 10,
+              padding: 10,
+              background: "var(--surface-2, var(--surface))",
+            }}
+          >
+            <div className="row" style={{ marginBottom: 8, gap: 6, flexWrap: "wrap" }}>
+              <strong style={{ fontSize: 12.5 }}>{sheetLabel}</strong>
+              <span className="spacer" />
+              <Button
+                size="sm"
+                variant={pickSlot === "sheet" ? "primary" : "soft"}
+                icon={<Images size={12} />}
+                onClick={() => setPickSlot((cur) => (cur === "sheet" ? null : "sheet"))}
+              >
+                从已有选择
+              </Button>
+              {entity.sheet_asset && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={bindingId === "clear" && pickSlot === "sheet"}
+                    onClick={() => void bindAsset("sheet", null)}
+                  >
+                    解绑
+                  </Button>
+                  <a
+                    className="btn btn-ghost btn-sm"
+                    href={entity.sheet_asset.url}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <Download size={12} /> 原图
+                  </a>
+                </>
+              )}
+            </div>
+            {entity.sheet_asset ? (
+              <a href={entity.sheet_asset.url} target="_blank" rel="noreferrer" style={{ display: "block" }}>
+                <img
+                  src={entity.sheet_asset.url}
+                  alt={`${entity.name} ${sheetLabel}`}
+                  style={{
+                    width: "100%",
+                    maxHeight: 380,
+                    objectFit: "contain",
+                    borderRadius: 8,
+                    background: "var(--bg)",
+                    display: "block",
+                  }}
+                />
+              </a>
+            ) : (
+              <div
+                className="faint"
+                style={{
+                  height: 220,
+                  borderRadius: 8,
+                  border: "1px dashed var(--line)",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 8,
+                  fontSize: 12.5,
+                }}
+              >
+                <span>{busySheet ? `${sheetLabel}生成中…` : `尚未绑定${sheetLabel}`}</span>
+                <Button
+                  size="sm"
+                  variant="soft"
+                  icon={<Images size={12} />}
+                  onClick={() => setPickSlot("sheet")}
+                >
+                  从已生成作品中选择
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {pickSlot && (
+        <div
+          style={{
+            border: "1px solid var(--accent)",
+            borderRadius: 10,
+            padding: 12,
+            marginBottom: 14,
+            background: "var(--surface-2, var(--surface))",
+          }}
+        >
+          <div className="row" style={{ gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
+            <strong style={{ fontSize: 12.5 }}>
+              选择一张图片作为「{entity.name}」的{pickSlot === "primary" ? "主图" : sheetLabel}
+            </strong>
+            <Chip active={scope === "project"} onClick={() => setScope("project")}>
+              当前项目
+            </Chip>
+            <Chip active={scope === "all"} onClick={() => setScope("all")}>
+              全部作品
+            </Chip>
+            <span className="spacer" />
+            <Button size="sm" variant="ghost" onClick={() => setPickSlot(null)}>
+              取消选择
+            </Button>
+          </div>
+          {loadingPool ? (
+            <div className="loading-row">
+              <Loader2 size={14} className="spin" /> 正在加载已生成图片…
+            </div>
+          ) : pool.length === 0 ? (
+            <p className="panel-hint" style={{ margin: 0 }}>
+              {scope === "project" ? "当前项目暂无已生成图片，可切换「全部作品」查找。" : "作品库中暂无图片。"}
+            </p>
+          ) : (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
+                gap: 8,
+                maxHeight: 260,
+                overflowY: "auto",
+                paddingRight: 2,
+              }}
+            >
+              {pool.map((asset) => {
+                const currentId = pickSlot === "primary" ? entity.primary_asset_id : entity.sheet_asset_id;
+                const isCurrent = asset.id === currentId;
+                return (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    disabled={bindingId !== null}
+                    onClick={() => void bindAsset(pickSlot, asset.id)}
+                    style={{
+                      position: "relative",
+                      padding: 0,
+                      borderRadius: 8,
+                      overflow: "hidden",
+                      border: `2px solid ${isCurrent ? "var(--accent)" : "var(--line)"}`,
+                      background: "var(--bg)",
+                      cursor: "pointer",
+                      aspectRatio: "1 / 1",
+                    }}
+                    title={asset.prompt || "点击绑定"}
+                  >
+                    <img
+                      src={asset.thumb_url || asset.url}
+                      alt=""
+                      loading="lazy"
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
+                    {isCurrent && (
+                      <span
+                        style={{
+                          position: "absolute",
+                          top: 4,
+                          right: 4,
+                          background: "var(--accent)",
+                          color: "#fff",
+                          borderRadius: 999,
+                          padding: "2px 6px",
+                          fontSize: 10,
+                          fontWeight: 600,
+                        }}
+                      >
+                        当前
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div>
+          <div className="faint" style={{ fontSize: 11.5, marginBottom: 4 }}>
+            {entity.kind === "character" ? "视觉外观与造型描述" : entity.kind === "scene" ? "空间环境与光影描述" : "造型、材质与细节描述"}
+          </div>
+          <div
+            style={{
+              fontSize: 13,
+              lineHeight: 1.65,
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--line)",
+              background: "var(--surface-2, var(--surface))",
+              whiteSpace: "pre-wrap",
+            }}
+          >
+            {entity.appearance || "尚未填写详细外观描述"}
+          </div>
+        </div>
+        {entity.kind === "character" && (
+          <div className="faint" style={{ fontSize: 12 }}>
+            <Headphones size={12} style={{ display: "inline", marginRight: 4, verticalAlign: "-1px" }} />
+            绑定音色：{entity.voice_id ? `${entity.voice_name || entity.voice_id}（${entity.voice_speed}x）` : "未指定（使用默认音色）"}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function EntityFormModal({
   open,
   projectId,
   entity,
+  initialKind,
   voices,
   onClose,
   onSaved,
@@ -2517,12 +3115,13 @@ function EntityFormModal({
   open: boolean;
   projectId: string;
   entity?: ProjectEntity;
+  initialKind?: ProjectEntityKind;
   voices: VoicePreset[];
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
   const { toast } = useStore();
-  const [kind, setKind] = useState<ProjectEntityKind>("character");
+  const [kind, setKind] = useState<ProjectEntityKind>(initialKind ?? "character");
   const [name, setName] = useState("");
   const [summary, setSummary] = useState("");
   const [appearance, setAppearance] = useState("");
@@ -2532,7 +3131,7 @@ function EntityFormModal({
 
   useEffect(() => {
     if (!open) return;
-    setKind(entity?.kind ?? "character");
+    setKind(entity?.kind ?? initialKind ?? "character");
     setName(entity?.name ?? "");
     setSummary(entity?.summary ?? "");
     setAppearance(entity?.appearance ?? "");
@@ -2576,11 +3175,54 @@ function EntityFormModal({
     }
   };
 
+  const kindMeta =
+    kind === "scene"
+      ? {
+          label: "场景",
+          createTitle: "新建场景资产",
+          subtitle: "建立统一空间、时段光影与陈设档案，所有分镜一键引用",
+          namePlaceholder: "例如：便利店门外雨街_深夜",
+          nameHint: "建议格式：地点_时段，如 霓虹事务所_夜晚",
+          summaryLabel: "场景定位 / 氛围简介",
+          summaryPlaceholder: "例如：冷暖强对比的雨夜街角，情绪转折发生地",
+          appearanceLabel: "空间环境与光影描述",
+          appearanceHint: "用于自动生成空镜主图 / 四视图与跨镜头环境一致",
+          appearancePlaceholder: "建筑结构、空间布局、地面材质、天气、时段光线与色温细节…",
+          saveLabel: "保存场景",
+        }
+      : kind === "prop"
+        ? {
+            label: "道具",
+            createTitle: "新建道具资产",
+            subtitle: "建立关键道具材质与外观档案，所有分镜一键引用",
+            namePlaceholder: "例如：黄铜怀表",
+            nameHint: "在分镜中可用 @图N[名称] 引用",
+            summaryLabel: "道具作用 / 剧情简介",
+            summaryPlaceholder: "例如：停在 02:17 的核心叙事信物",
+            appearanceLabel: "造型、材质与细节描述",
+            appearanceHint: "用于自动生成道具白底设定图与跨镜头一致性",
+            appearancePlaceholder: "尺寸比例、材质质感、颜色、纹理、刻痕或使用痕迹…",
+            saveLabel: "保存道具",
+          }
+        : {
+            label: "角色",
+            createTitle: "新建角色资产",
+            subtitle: "建立统一角色视觉档案与配音音色，所有分镜一键引用",
+            namePlaceholder: "例如：林知夏",
+            nameHint: "在分镜中可用 @图N[名称] 引用",
+            summaryLabel: "身份 / 简介",
+            summaryPlaceholder: "身份、关系或核心性格特征",
+            appearanceLabel: "视觉外观与造型描述",
+            appearanceHint: "用于自动生成白底主图 / 五视图与跨镜头一致性",
+            appearancePlaceholder: "年龄、脸型五官、发型发色、标志性服装、配色与配饰细节…",
+            saveLabel: "保存角色",
+          };
+
   return (
     <Modal
       open={open}
-      title={entity ? `编辑资产 · ${entity.name}` : "新建 RPS 资产（角色 / 场景 / 道具）"}
-      subtitle="建立统一视觉档案与角色配音音色，所有分镜一键引用"
+      title={entity ? `编辑${kindMeta.label} · ${entity.name}` : kindMeta.createTitle}
+      subtitle={kindMeta.subtitle}
       onClose={onClose}
       width={600}
       footer={
@@ -2589,7 +3231,7 @@ function EntityFormModal({
             取消
           </Button>
           <Button variant="primary" loading={saving} onClick={() => void save()}>
-            保存资产
+            {kindMeta.saveLabel}
           </Button>
         </>
       }
@@ -2607,15 +3249,15 @@ function EntityFormModal({
             <option value="prop">道具</option>
           </select>
         </Field>
-        <Field label="标准名称" hint={kind === "scene" ? "建议格式：地点_时段，如 霓虹事务所_夜晚" : "在分镜中可用 @图N[名称] 引用"}>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={kind === "character" ? "林舟" : kind === "scene" ? "霓虹事务所_夜晚" : "旧怀表"} />
+        <Field label="标准名称" hint={kindMeta.nameHint}>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={kindMeta.namePlaceholder} />
         </Field>
       </div>
-      <Field label="身份 / 简介">
-        <input className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="身份、关系或核心叙事作用" />
+      <Field label={kindMeta.summaryLabel}>
+        <input className="input" value={summary} onChange={(e) => setSummary(e.target.value)} placeholder={kindMeta.summaryPlaceholder} />
       </Field>
-      <Field label="视觉外观与造型描述" hint="用于自动生成主图/设定卡与分镜一致性">
-        <textarea className="textarea" rows={3} value={appearance} onChange={(e) => setAppearance(e.target.value)} placeholder="五官特征、发型、标志性服装/材质/光影细节…" />
+      <Field label={kindMeta.appearanceLabel} hint={kindMeta.appearanceHint}>
+        <textarea className="textarea" rows={3} value={appearance} onChange={(e) => setAppearance(e.target.value)} placeholder={kindMeta.appearancePlaceholder} />
       </Field>
       {kind === "character" && (
         <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 10 }}>

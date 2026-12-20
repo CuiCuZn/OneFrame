@@ -9,6 +9,7 @@ import {
   Heart,
   Images,
   Layers,
+  LayoutGrid,
   Link2,
   Loader2,
   PackageCheck,
@@ -28,6 +29,7 @@ import { usePersistentState } from "../lib/hooks";
 import type { Asset, LibraryFacets, LibraryItem, LibraryPacksData, LibraryTree } from "../lib/types";
 import CostumeExtractModal from "../components/CostumeExtractModal";
 import LibraryPacksModal from "../components/LibraryPacksModal";
+import PoseGroupCard from "../components/PoseGroupCard";
 import {
   Badge,
   Button,
@@ -85,6 +87,7 @@ export default function Library({ onUse }: { onUse: () => void }) {
   const [kind, setKind] = usePersistentState("of.lib.kind", "");
   const [favorite, setFavorite] = useState(false);
   const [depthOnly, setDepthOnly] = usePersistentState("of.lib.depth", false);
+  const [groupPoses, setGroupPoses] = usePersistentState("of.lib.groupPoses", true);
   const [query, setQuery] = useState("");
   const search = useDebounced(query, 260);
   const [selected, setSelected] = useState<Record<string, string[]>>({});
@@ -107,11 +110,13 @@ export default function Library({ onUse }: { onUse: () => void }) {
   const [costumeOpen, setCostumeOpen] = useState(false);
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
+  const [rawTotal, setRawTotal] = useState(0);
   const [busy, setBusy] = useState(false);
 
   const listReq = useRef(0);
   const facetReq = useRef(0);
   const prevPackTaskRef = useRef<{ id: string; status: string } | null>(null);
+  const pendingDetailVariantRef = useRef<"base" | "depth">("base");
 
   const selectedList = useMemo(
     () =>
@@ -125,6 +130,8 @@ export default function Library({ onUse }: { onUse: () => void }) {
     [selected],
   );
 
+  const shouldGroupPoses = groupPoses && (!kind || kind === "pose");
+
   const load = useCallback(
     async (nextOffset = 0) => {
       const request = ++listReq.current;
@@ -136,12 +143,14 @@ export default function Library({ onUse }: { onUse: () => void }) {
           favorite: favorite || undefined,
           facets: selectedList,
           depth: depthOnly || undefined,
+          group_poses: shouldGroupPoses || undefined,
           limit: PAGE_SIZE,
           offset: nextOffset,
         });
         if (request !== listReq.current) return;
         setItems((current) => (nextOffset === 0 ? data.items : [...current, ...data.items]));
         setTotal(data.total);
+        setRawTotal(data.raw_total ?? data.total);
         setOffset(nextOffset);
       } catch (error) {
         if (request === listReq.current) {
@@ -151,7 +160,7 @@ export default function Library({ onUse }: { onUse: () => void }) {
         if (request === listReq.current) setLoading(false);
       }
     },
-    [kind, search, favorite, depthOnly, selectedList, toast],
+    [kind, search, favorite, depthOnly, shouldGroupPoses, selectedList, toast],
   );
 
   const [facetsFailed, setFacetsFailed] = useState(false);
@@ -256,14 +265,29 @@ export default function Library({ onUse }: { onUse: () => void }) {
   const isPackSyncRunning = packTaskStatus === "running";
   const packSyncPct = Math.round((packsData?.task?.progress ?? 0) * 100);
 
+  const openDetail = (
+    target: LibraryItem,
+    initialVariants?: LibraryItem[],
+    showDepth = false,
+  ) => {
+    pendingDetailVariantRef.current = showDepth && target.depth_url ? "depth" : "base";
+    if (initialVariants && initialVariants.length > 0) {
+      setVariants(initialVariants);
+    }
+    setDetail(target);
+  };
+
   useEffect(() => {
     if (!detail) {
       setVariants([]);
       setDetailVariant("base");
+      pendingDetailVariantRef.current = "base";
       return;
     }
     let alive = true;
-    setDetailVariant("base");
+    const requestedVariant = pendingDetailVariantRef.current;
+    pendingDetailVariantRef.current = "base";
+    setDetailVariant(requestedVariant === "depth" && detail.depth_url ? "depth" : "base");
     api.library
       .variants(detail.id)
       .then((data) => {
@@ -285,14 +309,36 @@ export default function Library({ onUse }: { onUse: () => void }) {
     onUse();
   };
 
+  const defaultRoleFor = (item: LibraryItem): string => {
+    if (item.kind === "pose") return "pose";
+    if (item.kind === "costume") return "costume";
+    if (item.kind === "portrait") return "character";
+    return "reference";
+  };
+
   const toggleFavorite = async (item: LibraryItem) => {
     const next = !item.favorite;
+    const nextVal = next ? 1 : 0;
     try {
       await api.library.patch(item.id, { favorite: next });
       setItems((current) =>
-        current.map((row) => (row.id === item.id ? { ...row, favorite: next ? 1 : 0 } : row)),
+        current.map((row) => {
+          const updatedRow = row.id === item.id ? { ...row, favorite: nextVal } : row;
+          if (!updatedRow.variants?.length) return updatedRow;
+          const hasTarget = updatedRow.variants.some((variant) => variant.id === item.id);
+          if (!hasTarget) return updatedRow;
+          return {
+            ...updatedRow,
+            variants: updatedRow.variants.map((variant) =>
+              variant.id === item.id ? { ...variant, favorite: nextVal } : variant,
+            ),
+          };
+        }),
       );
-      if (detail?.id === item.id) setDetail({ ...detail, favorite: next ? 1 : 0 });
+      setVariants((current) =>
+        current.map((variant) => (variant.id === item.id ? { ...variant, favorite: nextVal } : variant)),
+      );
+      if (detail?.id === item.id) setDetail({ ...detail, favorite: nextVal });
       void loadFacets();
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "操作失败", "error");
@@ -303,7 +349,19 @@ export default function Library({ onUse }: { onUse: () => void }) {
     if (!window.confirm("从参考库移除这条素材？（不会删除磁盘上的原文件）")) return;
     try {
       await api.library.remove(item.id);
-      setItems((current) => current.filter((row) => row.id !== item.id));
+      setItems((current) =>
+        current.flatMap((row) => {
+          if (row.variants?.length) {
+            const remaining = row.variants.filter((variant) => variant.id !== item.id);
+            if (remaining.length !== row.variants.length) {
+              if (remaining.length === 0) return [];
+              const nextPrimary = row.id === item.id ? remaining[0] : row;
+              return [{ ...nextPrimary, variants: remaining }];
+            }
+          }
+          return row.id === item.id ? [] : [row];
+        }),
+      );
       setDetail(null);
       toast("已移除");
       void loadFacets();
@@ -684,10 +742,31 @@ export default function Library({ onUse }: { onUse: () => void }) {
 
             <div className="lib-result-head">
               <span className="faint">
-                {loading && items.length === 0 ? "读取中…" : `${total} 条素材`}
+                {loading && items.length === 0
+                  ? "读取中…"
+                  : shouldGroupPoses && rawTotal > total
+                    ? kind === "pose"
+                      ? `${total} 组姿势 · 共 ${rawTotal} 张视角`
+                      : `${total} 项素材 · 共 ${rawTotal} 张`
+                    : `${total} 条素材`}
               </span>
               {breadcrumb && <span className="lib-crumb">{breadcrumb}</span>}
               <div className="spacer" />
+              {(!kind || kind === "pose") && (
+                <button
+                  type="button"
+                  className={`lib-group-toggle ${groupPoses ? "is-active" : ""}`}
+                  onClick={() => setGroupPoses((value) => !value)}
+                  title={
+                    groupPoses
+                      ? "同一姿势的多方位图已合并展示，点击切换为单图平铺"
+                      : "点击将同一姿势的多方位图合并展示"
+                  }
+                >
+                  <LayoutGrid size={12} />
+                  <span>{groupPoses ? "多视角聚合" : "单图平铺"}</span>
+                </button>
+              )}
               {(selectedCount > 0 || favorite || query) && (
                 <button className="lib-reset" onClick={clearFilters}>
                   <RotateCcw size={12} /> 清除筛选
@@ -714,41 +793,67 @@ export default function Library({ onUse }: { onUse: () => void }) {
               </div>
             ) : (
               <>
-                <div className="lib-grid">
-                  {items.map((item) => (
-                    <div className="lib-card" key={item.id} onClick={() => setDetail(item)}>
-                      <img src={item.thumb_url} alt={item.title} loading="lazy" />
-                      {Boolean(item.has_depth) && <span className="lib-depth-badge">深度</span>}
-                      <button
-                        className={`lib-fav ${item.favorite ? "is-on" : ""}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void toggleFavorite(item);
-                        }}
-                        title={item.favorite ? "取消收藏" : "收藏"}
-                      >
-                        <Star size={13} fill={item.favorite ? "currentColor" : "none"} />
-                      </button>
-                      <button
-                        className="lib-use"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          useItem(item, "reference");
-                        }}
-                      >
-                        用作参考 <ArrowRight size={12} />
-                      </button>
-                      <div className="lib-info">
-                        <strong>{item.title || "未命名素材"}</strong>
-                        <em>
-                          {item.category_path ||
-                            item.category ||
-                            KIND_LABEL[item.kind] ||
-                            item.kind}
-                        </em>
+                <div
+                  className={`lib-grid ${
+                    shouldGroupPoses && kind === "pose"
+                      ? "is-pose-grid"
+                      : shouldGroupPoses &&
+                          items.some((item) => item.kind === "pose" && (item.variants?.length ?? 0) > 1)
+                        ? "is-mixed-pose-grid"
+                        : ""
+                  }`}
+                >
+                  {items.map((item) => {
+                    const usePoseCard =
+                      shouldGroupPoses &&
+                      item.kind === "pose" &&
+                      (kind === "pose" || (item.variants?.length ?? 0) > 1);
+                    if (usePoseCard) {
+                      return (
+                        <PoseGroupCard
+                          key={item.group_key || item.id}
+                          item={item}
+                          onOpenDetail={openDetail}
+                          onToggleFavorite={(target) => void toggleFavorite(target)}
+                          onUse={useItem}
+                        />
+                      );
+                    }
+                    return (
+                      <div className="lib-card" key={item.id} onClick={() => openDetail(item)}>
+                        <img src={item.thumb_url} alt={item.title} loading="lazy" />
+                        {Boolean(item.has_depth) && <span className="lib-depth-badge">深度</span>}
+                        <button
+                          className={`lib-fav ${item.favorite ? "is-on" : ""}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void toggleFavorite(item);
+                          }}
+                          title={item.favorite ? "取消收藏" : "收藏"}
+                        >
+                          <Star size={13} fill={item.favorite ? "currentColor" : "none"} />
+                        </button>
+                        <button
+                          className="lib-use"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            useItem(item, defaultRoleFor(item));
+                          }}
+                        >
+                          用作参考 <ArrowRight size={12} />
+                        </button>
+                        <div className="lib-info">
+                          <strong>{item.title || "未命名素材"}</strong>
+                          <em>
+                            {item.category_path ||
+                              item.category ||
+                              KIND_LABEL[item.kind] ||
+                              item.kind}
+                          </em>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 {items.length < total && (
                   <div style={{ display: "flex", justifyContent: "center", marginTop: 20 }}>
@@ -1096,10 +1201,18 @@ export default function Library({ onUse }: { onUse: () => void }) {
                     key={item.id}
                     type="button"
                     className={`detail-variant ${item.id === detail.id ? "is-active" : ""}`}
-                    onClick={() => setDetail(item)}
+                    onClick={() => {
+                      pendingDetailVariantRef.current =
+                        detailVariant === "depth" && item.depth_url ? "depth" : "base";
+                      setDetail(item);
+                    }}
                     title={item.variant_label || item.title}
                   >
-                    <img src={item.thumb_url} alt="" loading="lazy" />
+                    <img
+                      src={detailVariant === "depth" && item.depth_thumb_url ? item.depth_thumb_url : item.thumb_url}
+                      alt=""
+                      loading="lazy"
+                    />
                     <span>{item.variant_label || "视角"}</span>
                   </button>
                 ))}

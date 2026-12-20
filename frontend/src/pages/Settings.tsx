@@ -227,8 +227,8 @@ export default function SettingsPage() {
       .catch(() => toast("系统信息读取失败", "error"));
   }, [toast]);
 
-  const imageModels = models.filter((model) => model.modality === "image");
-  const videoModels = models.filter((model) => model.modality === "video");
+  const imageModels = models.filter((model) => model.modality === "image" && model.available);
+  const videoModels = models.filter((model) => model.modality === "video" && model.available);
   const nsfw = settings.library_nsfw === "1";
 
   return (

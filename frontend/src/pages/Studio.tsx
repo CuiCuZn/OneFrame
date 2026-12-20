@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useStore } from "../lib/store";
-import { money, useInterval, usePersistentState } from "../lib/hooks";
+import { money, useEsc, useInterval, usePersistentState } from "../lib/hooks";
 import type { Asset, Job, JobAsset, LibraryItem, RefInput } from "../lib/types";
 import CompareModal, { type CompareSource } from "../components/CompareModal";
 import CompositeRefModal from "../components/CompositeRefModal";
@@ -68,7 +68,23 @@ export default function Studio({ onGoModels }: Props) {
   } = useStore();
   const [folderId, setFolderId] = useState("");
   const [modality, setModality] = usePersistentState<"image" | "video">("of.modality", "image");
-  const [modelId, setModelId] = useState("");
+  const [selectedModels, setSelectedModels] = usePersistentState<Record<"image" | "video", string>>(
+    "of.modelIds",
+    { image: "", video: "" },
+  );
+  const modelId = selectedModels[modality] ?? "";
+  const setModelIdFor = useCallback(
+    (targetModality: "image" | "video", id: string) => {
+      setSelectedModels((current) =>
+        current[targetModality] === id ? current : { ...current, [targetModality]: id },
+      );
+    },
+    [setSelectedModels],
+  );
+  const setModelId = useCallback(
+    (id: string) => setModelIdFor(modality, id),
+    [modality, setModelIdFor],
+  );
   const [prompt, setPrompt] = usePersistentState("of.prompt", "");
   const [negative, setNegative] = usePersistentState("of.negative", "");
   const [negativeOpen, setNegativeOpen] = useState(false);
@@ -82,7 +98,9 @@ export default function Studio({ onGoModels }: Props) {
   const [refs, setRefs] = usePersistentState<RefSlot[]>("of.refs", []);
   const [recentOpen, setRecentOpen] = usePersistentState<boolean>("of.studioRecentOpen", true);
   const [menuOpen, setMenuOpen] = useState(false);
+  useEsc(() => setMenuOpen(false), menuOpen);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerSource, setPickerSource] = useState<"library" | "assets">("library");
   const [submitting, setSubmitting] = useState(false);
   const [sessionAssets, setSessionAssets] = useState<JobAsset[]>([]);
   const [activeJobs, setActiveJobs] = useState<Job[]>([]);
@@ -90,6 +108,7 @@ export default function Studio({ onGoModels }: Props) {
   const [recent, setRecent] = useState<Asset[]>([]);
   const [lightbox, setLightbox] = useState<JobAsset | Asset | null>(null);
   const [refPreview, setRefPreview] = useState<RefSlot | null>(null);
+  useEsc(() => setRefPreview(null), Boolean(refPreview));
   const [compare, setCompare] = useState<{
     left: CompareSource;
     right: CompareSource;
@@ -118,9 +137,17 @@ export default function Studio({ onGoModels }: Props) {
     () => models.filter((model) => model.modality === modality),
     [models, modality],
   );
+  const availableModels = useMemo(
+    () => pool.filter((item) => item.available),
+    [pool],
+  );
   const model = useMemo(
-    () => pool.find((item) => item.id === modelId) ?? pool.find((item) => item.available) ?? pool[0],
-    [pool, modelId],
+    () =>
+      availableModels.find((item) => item.id === modelId) ??
+      availableModels[0] ??
+      pool.find((item) => item.id === modelId) ??
+      pool[0],
+    [availableModels, pool, modelId],
   );
   const activeProject = useMemo(
     () => projects.find((item) => item.id === activeProjectId) ?? null,
@@ -156,7 +183,7 @@ export default function Studio({ onGoModels }: Props) {
         const target = models.find((item) => item.id === draft.model_id);
         if (target && (target.modality === "image" || target.modality === "video")) {
           setModality(target.modality);
-          setModelId(target.id);
+          setModelIdFor(target.modality, target.id);
         }
       }
       const nextParams = draft.params ?? {};
@@ -185,23 +212,18 @@ export default function Studio({ onGoModels }: Props) {
       }
       toast("已恢复参数", "success");
     },
-    [models, setAspect, setDuration, setModality, setNegative, setPrompt, setRefs, setResolution, setVideoResolution, toast],
+    [models, setAspect, setDuration, setModality, setModelIdFor, setNegative, setPrompt, setRefs, setResolution, setVideoResolution, toast],
   );
 
   useEffect(() => {
-    if (!pool.length) {
-      setModelId("");
-      return;
-    }
-    if (!pool.some((item) => item.id === modelId)) {
+    if (!pool.length) return;
+    const source = availableModels.length > 0 ? availableModels : pool;
+    if (!source.some((item) => item.id === modelId)) {
       const preferred = modality === "image" ? settings.default_image_model : settings.default_video_model;
-      const next =
-        pool.find((item) => item.id === preferred && item.available) ??
-        pool.find((item) => item.available) ??
-        pool[0];
-      setModelId(next.id);
+      const next = source.find((item) => item.id === preferred) ?? source[0];
+      setModelIdFor(modality, next.id);
     }
-  }, [pool, modelId, modality, settings.default_image_model, settings.default_video_model]);
+  }, [pool, availableModels, modelId, modality, setModelIdFor, settings.default_image_model, settings.default_video_model]);
 
   useEffect(() => {
     if (!model) return;
@@ -915,7 +937,6 @@ export default function Studio({ onGoModels }: Props) {
 
   if (!catalog) return null;
 
-  const availableModels = pool.filter((item) => item.available);
   const onlyMock = models.length > 0 && models.every((item) => item.protocol === "mock");
 
   return (
@@ -970,7 +991,7 @@ export default function Studio({ onGoModels }: Props) {
                 {menuOpen && (
                   <>
                     <div className="model-menu">
-                      {pool.map((item) => (
+                      {availableModels.map((item) => (
                         <button
                           key={item.id}
                           className={`model-option ${item.id === model?.id ? "is-active" : ""}`}
@@ -985,13 +1006,9 @@ export default function Studio({ onGoModels }: Props) {
                               {item.channel_name} · {item.upstream_model}
                             </em>
                           </div>
-                          {item.available ? (
-                            <Badge tone="ok" dot>
-                              可用
-                            </Badge>
-                          ) : (
-                            <Badge tone="error">不可用</Badge>
-                          )}
+                          <Badge tone="ok" dot>
+                            可用
+                          </Badge>
                         </button>
                       ))}
                       <button
@@ -1077,7 +1094,14 @@ export default function Studio({ onGoModels }: Props) {
                 randomBusy={randomBusy}
                 fileInput={fileInput}
                 onUpload={uploadRefs}
-                onOpenPicker={() => setPickerOpen(true)}
+                onOpenPicker={() => {
+                  setPickerSource("library");
+                  setPickerOpen(true);
+                }}
+                onOpenAssetPicker={() => {
+                  setPickerSource("assets");
+                  setPickerOpen(true);
+                }}
                 onOpenUrl={() => setUrlOpen(true)}
                 onOpenCostume={() => setCostumeOpen(true)}
                 onOpenComposite={() => setCompositeOpen(true)}
@@ -1432,6 +1456,7 @@ export default function Studio({ onGoModels }: Props) {
 
       <RefPickerModal
         open={pickerOpen}
+        initialSource={pickerSource}
         onClose={() => setPickerOpen(false)}
         onPick={(item, variant) => {
           const autoRole = roleFromLibraryKind(item.kind, "reference");
@@ -1451,11 +1476,32 @@ export default function Studio({ onGoModels }: Props) {
           setPickerOpen(false);
           toast(variant === "depth" ? "已加入深度图参考" : "已加入参考图", "success");
         }}
+        onPickAsset={(asset) => {
+          addRef({
+            key: `asset-${asset.id}`,
+            role: "reference",
+            name: asset.prompt ? asset.prompt.slice(0, 18) : "已生成作品",
+            thumb: asset.thumb_url || asset.url,
+            asset_id: asset.id,
+          });
+          setPickerOpen(false);
+          toast("已从作品库加入参考图", "success");
+        }}
       />
 
       {refPreview && (
-        <div className="lightbox" onClick={() => setRefPreview(null)}>
-          <div className="lb-stage" onClick={(event) => event.stopPropagation()}>
+        <div
+          className="lightbox"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRefPreview(null);
+          }}
+        >
+          <div
+            className="lb-stage"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setRefPreview(null);
+            }}
+          >
             <button
               className="icon-btn lb-close"
               onClick={() => setRefPreview(null)}
@@ -1465,7 +1511,7 @@ export default function Studio({ onGoModels }: Props) {
             </button>
             <img src={refFullUrl(refPreview)} alt={refPreview.name} />
           </div>
-          <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
+          <aside className="lb-side">
             <div>
               <h3>参考图</h3>
               <div className="kv">

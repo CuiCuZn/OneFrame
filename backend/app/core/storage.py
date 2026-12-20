@@ -583,8 +583,71 @@ def _load_png(source: Path) -> Image.Image:
         return image.copy()
 
 
+def _trim_dark_borders(crop: Image.Image) -> Image.Image:
+    """Trim thin dark divider lines around a sliced storyboard grid cell."""
+
+    width, height = crop.size
+    if width < 24 or height < 24:
+        return crop
+    gray = crop.convert("L")
+    px = gray.load()
+    if px is None:
+        return crop
+
+    # Sample the interior region so genuinely dark frames are never over-trimmed.
+    ix0, ix1 = width // 5, max(width // 5 + 1, width - width // 5)
+    iy0, iy1 = height // 5, max(height // 5 + 1, height - height // 5)
+    step_x = max(1, (ix1 - ix0) // 24)
+    step_y = max(1, (iy1 - iy0) // 24)
+    inner_vals = [px[x, y] for y in range(iy0, iy1, step_y) for x in range(ix0, ix1, step_x)]
+    if not inner_vals:
+        return crop
+    inner_mean = sum(inner_vals) / len(inner_vals)
+    if inner_mean < 48:
+        return crop
+
+    max_trim_y = max(2, int(height * 0.03))
+    max_trim_x = max(2, int(width * 0.03))
+
+    def _is_dark_row(y: int) -> bool:
+        step = max(1, width // 64)
+        vals = [px[x, y] for x in range(0, width, step)]
+        mean = sum(vals) / len(vals)
+        dark_ratio = sum(1 for v in vals if v < 45) / len(vals)
+        return mean < 28 and (inner_mean - mean) >= 20 and dark_ratio >= 0.9
+
+    def _is_dark_col(x: int) -> bool:
+        step = max(1, height // 64)
+        vals = [px[x, y] for y in range(0, height, step)]
+        mean = sum(vals) / len(vals)
+        dark_ratio = sum(1 for v in vals if v < 45) / len(vals)
+        return mean < 28 and (inner_mean - mean) >= 20 and dark_ratio >= 0.9
+
+    top = 0
+    while top < max_trim_y and _is_dark_row(top):
+        top += 1
+    bottom = height
+    while height - bottom < max_trim_y and bottom > top + 16 and _is_dark_row(bottom - 1):
+        bottom -= 1
+    left = 0
+    while left < max_trim_x and _is_dark_col(left):
+        left += 1
+    right = width
+    while width - right < max_trim_x and right > left + 16 and _is_dark_col(right - 1):
+        right -= 1
+
+    if top == 0 and left == 0 and bottom == height and right == width:
+        return crop
+    return crop.crop((left, top, right, bottom))
+
+
 def split_image(
-    source: Path, rows: int, columns: int, cells: list[int]
+    source: Path,
+    rows: int,
+    columns: int,
+    cells: list[int],
+    *,
+    trim_borders: bool = False,
 ) -> list[tuple[int, bytes]]:
     image = _load_png(source)
     width, height = image.size
@@ -598,6 +661,8 @@ def split_image(
         top = row * height // rows
         bottom = (row + 1) * height // rows
         crop = image.crop((left, top, right, bottom))
+        if trim_borders:
+            crop = _trim_dark_borders(crop)
         buffer = io.BytesIO()
         crop.save(buffer, "PNG")
         result.append((index, buffer.getvalue()))

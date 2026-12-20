@@ -8,6 +8,7 @@ import {
   Plus,
   Shirt,
   Shuffle,
+  Sparkles,
   Unlock,
   Upload,
   Wand2,
@@ -26,6 +27,7 @@ interface Props {
   fileInput: RefObject<HTMLInputElement | null>;
   onUpload: (files: FileList | null) => void;
   onOpenPicker: () => void;
+  onOpenAssetPicker?: () => void;
   onOpenUrl: () => void;
   onOpenCostume: () => void;
   onOpenComposite: () => void;
@@ -47,6 +49,7 @@ export default function RefTray({
   fileInput,
   onUpload,
   onOpenPicker,
+  onOpenAssetPicker,
   onOpenUrl,
   onOpenCostume,
   onOpenComposite,
@@ -84,6 +87,17 @@ export default function RefTray({
           >
             参考库
           </Button>
+          {onOpenAssetPicker && (
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Sparkles size={13} />}
+              onClick={onOpenAssetPicker}
+              title="从已生成的作品中选择参考图"
+            >
+              作品库
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

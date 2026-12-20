@@ -81,6 +81,101 @@ def _shot_or_404(conn: sqlite3.Connection, project_id: str, shot_id: str) -> dic
     return row
 
 
+def _sync_character_to_entity(
+    conn: sqlite3.Connection,
+    project_id: str,
+    name: str,
+    *,
+    prev_name: str | None = None,
+    appearance: str | None = None,
+    voice_preset: str | None = None,
+    ref_asset_id: str | None = None,
+    update_ref: bool = False,
+    stamp: str | None = None,
+) -> str | None:
+    """Keep a legacy ``story_characters`` entry mirrored in ``project_entities``."""
+
+    clean_name = (name or "").strip()
+    if not clean_name:
+        return None
+    ts = stamp or db.now()
+    existing = None
+    if prev_name and prev_name.strip() and prev_name.strip() != clean_name:
+        existing = db.one(
+            conn,
+            "SELECT * FROM project_entities WHERE project_id = ? AND kind = 'character' AND name = ?",
+            (project_id, prev_name.strip()),
+        )
+    if not existing:
+        existing = db.one(
+            conn,
+            "SELECT * FROM project_entities WHERE project_id = ? AND kind = 'character' AND name = ?",
+            (project_id, clean_name),
+        )
+    if existing:
+        updates: list[str] = []
+        args: list[Any] = []
+        if existing["name"] != clean_name:
+            conflict = db.one(
+                conn,
+                "SELECT id FROM project_entities WHERE project_id = ? AND kind = 'character' AND name = ? AND id != ?",
+                (project_id, clean_name, existing["id"]),
+            )
+            if not conflict:
+                updates.append("name = ?")
+                args.append(clean_name)
+        if appearance is not None and appearance.strip():
+            updates.append("appearance = ?")
+            args.append(appearance.strip()[:4000])
+        if voice_preset is not None and voice_preset.strip() and not (existing.get("voice_id") or "").strip():
+            updates.append("voice_id = ?")
+            args.append(voice_preset.strip()[:80])
+        if update_ref:
+            updates.append("primary_asset_id = ?")
+            args.append(ref_asset_id)
+        elif ref_asset_id and not existing.get("primary_asset_id"):
+            updates.append("primary_asset_id = ?")
+            args.append(ref_asset_id)
+        if updates:
+            updates.append("updated_at = ?")
+            args.extend([ts, existing["id"]])
+            conn.execute(
+                f"UPDATE project_entities SET {', '.join(updates)} WHERE id = ?",
+                args,
+            )
+        return existing["id"]
+
+    eid = db.new_id()
+    next_order = int(
+        db.scalar(
+            conn,
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM project_entities WHERE project_id = ? AND kind = 'character'",
+            (project_id,),
+        )
+        or 1
+    )
+    conn.execute(
+        """
+        INSERT INTO project_entities
+          (id, project_id, kind, name, summary, appearance, voice_id, voice_name, voice_speed,
+           primary_asset_id, sheet_asset_id, meta, sort_order, created_at, updated_at)
+        VALUES (?, ?, 'character', ?, '剧本出场角色', ?, ?, '', 1.0, ?, NULL, '{}', ?, ?, ?)
+        """,
+        (
+            eid,
+            project_id,
+            clean_name[:80],
+            (appearance or "").strip()[:4000],
+            (voice_preset or "").strip()[:80],
+            ref_asset_id,
+            next_order,
+            ts,
+            ts,
+        ),
+    )
+    return eid
+
+
 def _character_or_404(conn: sqlite3.Connection, project_id: str, char_id: str) -> dict[str, Any]:
     row = db.one(
         conn,
@@ -411,6 +506,7 @@ async def ai_breakdown_storyboard(
             )
         }
         created_chars = 0
+        char_entity_ids: dict[str, str] = {}
         for ch in breakdown.get("characters", []):
             name = ch["name"].strip()
             appearance = ch.get("appearance", "").strip()
@@ -431,6 +527,23 @@ async def ai_breakdown_storyboard(
                     (char_id, project_id, name, appearance, stamp, stamp),
                 )
                 created_chars += 1
+            eid = _sync_character_to_entity(
+                conn,
+                project_id,
+                name,
+                appearance=appearance or None,
+                stamp=stamp,
+            )
+            if eid:
+                char_entity_ids[name] = eid
+
+        # Also index any pre-existing character entities so shots auto-bind them.
+        for row in db.rows(
+            conn,
+            "SELECT id, name FROM project_entities WHERE project_id = ? AND kind = 'character'",
+            (project_id,),
+        ):
+            char_entity_ids.setdefault(row["name"].strip(), row["id"])
 
         base_order = int(
             db.scalar(
@@ -477,14 +590,19 @@ async def ai_breakdown_storyboard(
             created_scenes += 1
             for s_idx, shot in enumerate(item.get("shots", []), start=1):
                 shot_id = db.new_id()
+                haystack = f"{shot['speaker']} {shot['prompt']} {shot['video_prompt']} {shot['dialogue']}"
+                matched_eids: list[str] = []
+                for cname, ceid in char_entity_ids.items():
+                    if cname and cname in haystack and ceid not in matched_eids:
+                        matched_eids.append(ceid)
                 conn.execute(
                     """
                     INSERT INTO storyboard_shots
                       (id, project_id, scene_id, shot_no, title, shot_size, camera_angle,
                        camera_move, duration_ms, prompt, video_prompt, speaker, dialogue,
-                       audio_asset_id, notes, ref_asset_ids, hero_asset_id, sort_order,
+                       audio_asset_id, notes, ref_asset_ids, entity_ids, hero_asset_id, sort_order,
                        created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '[]', NULL, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', '[]', ?, NULL, ?, ?, ?)
                     """,
                     (
                         shot_id,
@@ -500,6 +618,7 @@ async def ai_breakdown_storyboard(
                         shot["video_prompt"],
                         shot["speaker"],
                         shot["dialogue"],
+                        db.dumps(matched_eids),
                         s_idx,
                         stamp,
                         stamp,
@@ -559,6 +678,15 @@ def create_character(
             stamp,
         ),
     )
+    _sync_character_to_entity(
+        conn,
+        project_id,
+        data.name.strip(),
+        appearance=data.appearance.strip(),
+        voice_preset=data.voice_preset.strip(),
+        ref_asset_id=ref_id,
+        stamp=stamp,
+    )
     conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
     board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
     return next(item for item in board["characters"] if item["id"] == char_id)
@@ -571,7 +699,7 @@ def patch_character(
     data: CharacterPatch,
     conn: sqlite3.Connection = Depends(get_conn),
 ):
-    _character_or_404(conn, project_id, char_id)
+    existing_char = _character_or_404(conn, project_id, char_id)
     fields = data.model_fields_set
     updates: list[str] = []
     args: list[Any] = []
@@ -598,6 +726,17 @@ def patch_character(
         conn.execute(
             f"UPDATE story_characters SET {', '.join(updates)} WHERE id = ? AND project_id = ?",
             args,
+        )
+        _sync_character_to_entity(
+            conn,
+            project_id,
+            (data.name.strip() if "name" in fields and data.name is not None else existing_char["name"]),
+            prev_name=existing_char["name"],
+            appearance=(data.appearance.strip() if "appearance" in fields and data.appearance is not None else None),
+            voice_preset=(data.voice_preset.strip() if "voice_preset" in fields and data.voice_preset is not None else None),
+            ref_asset_id=((data.ref_asset_id or "").strip() or None) if "ref_asset_id" in fields else None,
+            update_ref=("ref_asset_id" in fields),
+            stamp=stamp,
         )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
     board = _serialize_storyboard(conn, _project_or_404(conn, project_id))
@@ -1044,6 +1183,8 @@ def _enqueue_shot_job(
     use_last_frame: bool = False,
     style: str = "none",
     source: str = "director",
+    entity_ref_mode: str = "primary",
+    inject_entity_appearance: bool = True,
 ) -> dict[str, Any]:
     modality = model["modality"]
     if prompt_override.strip():
@@ -1067,6 +1208,44 @@ def _enqueue_shot_job(
         else None
     )
     use_first_frame = bool(first_frame_id)
+    bound_entities: list[dict[str, Any]] = []
+    seen_entity_ids: set[str] = set()
+    for eid in db.loads(shot.get("entity_ids"), []):
+        ent = db.one(
+            conn,
+            "SELECT id, kind, name, appearance, primary_asset_id, sheet_asset_id FROM project_entities WHERE id = ? AND project_id = ?",
+            (eid, project_id),
+        )
+        if ent and ent["id"] not in seen_entity_ids:
+            bound_entities.append(ent)
+            seen_entity_ids.add(ent["id"])
+    # Also match speaker name in project_entities if not already bound.
+    speaker_name = (shot.get("speaker") or "").strip()
+    if speaker_name and modality == "image":
+        sp_ent = db.one(
+            conn,
+            "SELECT id, kind, name, appearance, primary_asset_id, sheet_asset_id FROM project_entities WHERE project_id = ? AND kind = 'character' AND name = ? LIMIT 1",
+            (project_id, speaker_name),
+        )
+        if sp_ent and sp_ent["id"] not in seen_entity_ids:
+            bound_entities.append(sp_ent)
+            seen_entity_ids.add(sp_ent["id"])
+
+    if inject_entity_appearance and bound_entities and not (modality == "video" and use_first_frame):
+        anchor_lines: list[str] = []
+        for ent in bound_entities:
+            if ent.get("kind") not in ("character", "prop"):
+                continue
+            desc = str(ent.get("appearance") or "").strip()
+            if not desc:
+                continue
+            # Skip if already embedded verbatim or mostly inside prompt_text.
+            if desc[:24] in prompt_text:
+                continue
+            anchor_lines.append(f"{ent['name']}（{desc[:240]}）")
+        if anchor_lines:
+            prompt_text = f"{prompt_text}\n固定外观锚点：" + "；".join(anchor_lines)
+
     if max_refs > 0:
         if first_frame_id:
             refs_payload.append(
@@ -1077,18 +1256,15 @@ def _enqueue_shot_job(
                     "variant": "base",
                 }
             )
-        # Auto-inject primary/sheet image from bound RPS entities
-        for eid in db.loads(shot.get("entity_ids"), []):
+        # Auto-inject primary or multi-view sheet image from bound RPS entities
+        for ent in bound_entities:
             if len(refs_payload) >= max_refs:
                 break
-            ent = db.one(
-                conn,
-                "SELECT id, kind, name, primary_asset_id, sheet_asset_id FROM project_entities WHERE id = ? AND project_id = ?",
-                (eid, project_id),
+            ent_aid = (
+                (ent.get("sheet_asset_id") or ent.get("primary_asset_id"))
+                if entity_ref_mode == "sheet"
+                else (ent.get("primary_asset_id") or ent.get("sheet_asset_id"))
             )
-            if not ent:
-                continue
-            ent_aid = ent.get("primary_asset_id") or ent.get("sheet_asset_id")
             if not ent_aid or any(item.get("asset_id") == ent_aid for item in refs_payload):
                 continue
             ref_asset = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (ent_aid,))
@@ -1098,7 +1274,7 @@ def _enqueue_shot_job(
                         "asset_id": ref_asset["id"],
                         "role": ent["kind"] if ent["kind"] in ("character", "scene", "prop") else "reference",
                         "name": ent["name"],
-                        "variant": "base",
+                        "variant": "sheet" if (entity_ref_mode == "sheet" and ent_aid == ent.get("sheet_asset_id")) else "base",
                     }
                 )
         for rid in db.loads(shot.get("ref_asset_ids"), []):
@@ -1111,16 +1287,19 @@ def _enqueue_shot_job(
                 refs_payload.append(
                     {"asset_id": ref_asset["id"], "role": "reference", "name": "分镜参考", "variant": "base"}
                 )
-        # If generating a keyframe image and speaker has a character ref asset, include it automatically.
-        if modality == "image" and len(refs_payload) < max_refs and shot.get("speaker"):
+        # Fallback to legacy story_characters ref_asset_id if speaker has one and wasn't added yet.
+        if modality == "image" and len(refs_payload) < max_refs and speaker_name:
             char_row = db.one(
                 conn,
                 "SELECT name, ref_asset_id FROM story_characters WHERE project_id = ? AND name = ? AND ref_asset_id IS NOT NULL LIMIT 1",
-                (project_id, shot["speaker"].strip()),
+                (project_id, speaker_name),
             )
             if char_row and char_row.get("ref_asset_id"):
                 cid = char_row["ref_asset_id"]
-                if not any(item.get("asset_id") == cid for item in refs_payload):
+                if not any(
+                    item.get("asset_id") == cid or (item.get("role") == "character" and item.get("name") == char_row["name"])
+                    for item in refs_payload
+                ):
                     c_asset = db.one(conn, "SELECT id, kind FROM assets WHERE id = ?", (cid,))
                     if c_asset and c_asset["kind"] == "image":
                         refs_payload.append(
@@ -1262,11 +1441,15 @@ async def ai_plan_scene(
     if prev_scene:
         prev_shot = db.one(
             conn,
-            "SELECT prompt FROM storyboard_shots WHERE scene_id = ? ORDER BY sort_order DESC, shot_no DESC LIMIT 1",
+            "SELECT prompt, video_prompt FROM storyboard_shots WHERE scene_id = ? ORDER BY sort_order DESC, shot_no DESC LIMIT 1",
             (prev_scene["id"],),
         )
         if prev_shot:
-            external_prev_prompt = str(prev_shot.get("prompt") or "")
+            external_prev_prompt = str(
+                (prev_shot.get("video_prompt") or prev_shot.get("prompt") or "")
+                if data.mode == "video_prompts"
+                else (prev_shot.get("prompt") or "")
+            )
 
     entity_rows = db.rows(conn, "SELECT * FROM project_entities WHERE project_id = ?", (project_id,))
     entities_by_id = {e["id"]: e for e in entity_rows}
@@ -1284,6 +1467,7 @@ async def ai_plan_scene(
 
     if data.apply:
         stamp = db.now()
+        target_col = "video_prompt" if data.mode == "video_prompts" else "prompt"
         key_to_shot_id = {storyboard_ai.make_shot_key(s["id"]): s["id"] for s in shots}
         for item in plan["items"]:
             sid = key_to_shot_id.get(item["shotKey"])
@@ -1292,12 +1476,12 @@ async def ai_plan_scene(
             move = item.get("camera_move")
             if move and move in sb.CAMERA_MOVES:
                 conn.execute(
-                    "UPDATE storyboard_shots SET prompt = ?, camera_move = ?, updated_at = ? WHERE id = ?",
+                    f"UPDATE storyboard_shots SET {target_col} = ?, camera_move = ?, updated_at = ? WHERE id = ?",
                     (item["prompt"], move, stamp, sid),
                 )
             else:
                 conn.execute(
-                    "UPDATE storyboard_shots SET prompt = ?, updated_at = ? WHERE id = ?",
+                    f"UPDATE storyboard_shots SET {target_col} = ?, updated_at = ? WHERE id = ?",
                     (item["prompt"], stamp, sid),
                 )
         conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (stamp, project_id))
@@ -1446,7 +1630,7 @@ def split_grid_to_shots(
     target_shot_ids = data.shot_ids[:total]
     cells = list(range(len(target_shot_ids)))
     try:
-        crops = storage.split_image(src_path, data.rows, data.columns, cells)
+        crops = storage.split_image(src_path, data.rows, data.columns, cells, trim_borders=True)
     except ValueError as exc:
         raise Conflict(str(exc)) from exc
 
@@ -1554,6 +1738,14 @@ def _queue_shot_dub(
 
     if not voice and matched_entity and matched_entity.get("voice_id"):
         voice = str(matched_entity["voice_id"]).strip()
+    if not voice and speaker:
+        legacy_char = db.one(
+            conn,
+            "SELECT voice_preset FROM story_characters WHERE project_id = ? AND name = ? AND voice_preset != '' LIMIT 1",
+            (project_id, speaker),
+        )
+        if legacy_char and legacy_char.get("voice_preset"):
+            voice = str(legacy_char["voice_preset"]).strip()
     if speed is None and matched_entity and matched_entity.get("voice_speed"):
         speed = float(matched_entity["voice_speed"])
     voice = voice or default_voice.strip() or "alloy"
@@ -1716,6 +1908,8 @@ def generate_for_shot(
         use_last_frame=data.use_last_frame,
         style=data.style,
         source="director",
+        entity_ref_mode=data.entity_ref_mode,
+        inject_entity_appearance=data.inject_entity_appearance,
     )
 
 
@@ -1793,6 +1987,8 @@ def batch_generate_storyboard(
                 use_hero_as_first_frame=(data.mode == "videos"),
                 style=data.style,
                 source="director_batch",
+                entity_ref_mode=data.entity_ref_mode,
+                inject_entity_appearance=data.inject_entity_appearance,
             )
             queued_items.append(
                 {
@@ -1966,9 +2162,26 @@ async def _synthesize_for_shot(
             raise Conflict("该镜头没有对白或旁白文本，无法生成配音")
 
         speaker = (shot.get("speaker") or "").strip()
+        if not speaker and dialogue_text:
+            parsed_sp, parsed_text = entity_core.parse_dialogue_speaker(dialogue_text)
+            if parsed_sp:
+                speaker = parsed_sp
+                dialogue_text = parsed_text or dialogue_text
         resolved_voice = (voice_override or "").strip()
+        resolved_speed = speed
         prompt_wav_path = None
+        matched_entity = None
         if speaker:
+            matched_entity = db.one(
+                conn,
+                "SELECT * FROM project_entities WHERE project_id = ? AND kind = 'character' AND name = ? LIMIT 1",
+                (project_id, speaker),
+            )
+            if matched_entity:
+                if not resolved_voice and matched_entity.get("voice_id"):
+                    resolved_voice = str(matched_entity["voice_id"]).strip()
+                if speed == 1.0 and matched_entity.get("voice_speed"):
+                    resolved_speed = float(matched_entity["voice_speed"])
             char_row = db.one(
                 conn,
                 "SELECT * FROM story_characters WHERE project_id = ? AND name = ? LIMIT 1",
@@ -1997,7 +2210,7 @@ async def _synthesize_for_shot(
                 voice=resolved_voice,
                 prompt_wav_path=prompt_wav_path,
                 prompt_text=prompt_text,
-                speed=speed,
+                speed=resolved_speed,
                 response_format=response_format,
             )
         except Conflict:
@@ -2035,7 +2248,7 @@ async def _synthesize_for_shot(
                     db.dumps(
                         {
                             "voice": resolved_voice or tts_cfg.get("voice", ""),
-                            "speed": speed,
+                            "speed": resolved_speed,
                             "format": response_format,
                         }
                     ),

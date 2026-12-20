@@ -153,6 +153,10 @@ class AssignAssetsIn(BaseModel):
     folder_id: str | None = Field(default=None, max_length=64)
 
 
+class BatchDeleteAssetsIn(BaseModel):
+    asset_ids: list[str] = Field(min_length=1, max_length=200)
+
+
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=500)
@@ -314,6 +318,8 @@ class StoryboardBatchGenerateIn(BaseModel):
     style: str = Field(default="none", max_length=40)
     negative: str = Field(default="", max_length=4000)
     skip_existing: bool = True
+    entity_ref_mode: Literal["primary", "sheet"] = "primary"
+    inject_entity_appearance: bool = True
 
 
 class ShotTtsIn(BaseModel):
@@ -355,6 +361,8 @@ class ShotGenerateIn(BaseModel):
     use_hero_as_first_frame: bool = True
     use_last_frame: bool = False
     style: str = Field(default="none", max_length=40)
+    entity_ref_mode: Literal["primary", "sheet"] = "primary"
+    inject_entity_appearance: bool = True
 
 
 class EntityIn(BaseModel):

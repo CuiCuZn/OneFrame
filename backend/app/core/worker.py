@@ -884,7 +884,9 @@ class JobRunner:
                         if src_path and 1 <= g_rows <= 3 and 1 <= g_cols <= 3 and g_shot_ids:
                             try:
                                 cells = list(range(min(len(g_shot_ids), g_rows * g_cols)))
-                                crops = storage.split_image(src_path, g_rows, g_cols, cells)
+                                crops = storage.split_image(
+                                    src_path, g_rows, g_cols, cells, trim_borders=True
+                                )
                                 for cell_idx, cell_bytes in crops:
                                     target_sid = g_shot_ids[cell_idx]
                                     shot_row = db.one(

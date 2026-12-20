@@ -263,6 +263,7 @@ export interface LibraryItem {
   nsfw: number;
   meta: Record<string, unknown>;
   facets: Record<string, string[]>;
+  variants?: LibraryItem[];
   created_at: string;
   url: string;
   thumb_url: string;

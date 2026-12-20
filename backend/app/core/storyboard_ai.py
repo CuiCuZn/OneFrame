@@ -44,6 +44,7 @@ def build_continuity_context(
     shots: list[dict[str, Any]],
     *,
     external_prev_prompt: str = "",
+    prefer_video_prompt: bool = True,
 ) -> dict[str, Any]:
     """Construct ``video_prompt_continuity_v1`` link chain for a batch of shots."""
 
@@ -63,12 +64,17 @@ def build_continuity_context(
                 links.append({"shotKey": key, "linkType": "ROOT", "previousPrompt": ""})
         else:
             prev = shots[idx - 1]
+            prev_text = (
+                (prev.get("video_prompt") or prev.get("prompt") or "")
+                if prefer_video_prompt
+                else (prev.get("prompt") or "")
+            )
             links.append(
                 {
                     "shotKey": key,
                     "linkType": "BATCH_PREVIOUS",
                     "previousShotKey": make_shot_key(prev["id"]),
-                    "previousPrompt": str(prev.get("prompt") or "")[:400],
+                    "previousPrompt": str(prev_text)[:400],
                 }
             )
     return {"schema": "video_prompt_continuity_v1", "links": links}
@@ -205,7 +211,11 @@ async def plan_scene_prompts(
     """Batch-plan scene shot prompts with continuity context and strict shotKey bijection."""
 
     expected_keys = [make_shot_key(s["id"]) for s in shots]
-    continuity = build_continuity_context(shots, external_prev_prompt=external_prev_prompt)
+    continuity = build_continuity_context(
+        shots,
+        external_prev_prompt=external_prev_prompt,
+        prefer_video_prompt=(mode == "video_prompts"),
+    )
     fallback_items = _plan_rules(
         scene,
         shots,

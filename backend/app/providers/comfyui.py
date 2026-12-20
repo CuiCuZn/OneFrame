@@ -752,6 +752,538 @@ COMFYUI_TELA_H3_REF2VA_UPSCALE_TEMPLATE: dict[str, Any] = {
     },
 }
 
+# ── Tela v0.5.24 / comfyui-mie-tela v0.23.1 V2 API Format templates ──────────
+
+def _tela_v2_runtime_options_nodes(*, spectral_mode: str | None = None, native_upscale: bool = False) -> dict[str, Any]:
+    nodes: dict[str, Any] = {
+        "12": {
+            "class_type": "MieTelaRuntimeSettingsV2",
+            "inputs": {
+                "vram_budget": "Custom",
+                "vram_budget.amount": 7230,
+                "vram_budget.unit": "MB",
+                "attention_mode": "spark",
+                "vae_tileshare": False,
+                "residency_policy": "Automatic",
+                "preload_codecs": "default",
+                "ram_budget": "auto",
+                "gpu_limit": "default",
+                "refiner_residency": "auto",
+            },
+        },
+        "13": {
+            "class_type": "MieTelaWindowSettings",
+            "inputs": {
+                "force_single_pass": False,
+                "window_blend": "auto",
+                "window_frames": 0,
+                "window_overlap": 0,
+                "warmup_steps": 0,
+                "carry_frames": 0,
+                "window_rope": "local",
+                "options": ["12", 0],
+            },
+        },
+        "14": {
+            "class_type": "MieTelaPreviewSettings",
+            "inputs": {
+                "live_preview": False,
+                "preview_interval": 1.0,
+                "preview_size": 256,
+                "preview_frames": 1,
+                "preview_fps": 12,
+                "preview_decoder": "Latent2RGB",
+                "options": ["13", 0],
+            },
+        },
+    }
+    if native_upscale:
+        # Tela v0.5.24: Spectral must NOT be connected when using Native Upscale.
+        nodes["15"] = {
+            "class_type": "MieTelaNativeUpscaleSettings",
+            "inputs": {
+                "upscale_model": "minimax_h3_latent_upscaler_3d_conv_v1_fp16.safetensors",
+                "mode": "M+N",
+                "scale": "{{upscale_scale}}",
+                "refine_denoise": 0.2,
+                "low_res_steps": 4,
+                "high_res_steps": 2,
+                "split_sigma": 0.0,
+                "options": ["14", 0],
+            },
+        }
+    elif spectral_mode is not None:
+        nodes["30"] = {
+            "class_type": "MieTelaSpectralSettings",
+            "inputs": {
+                "mode": spectral_mode,
+                "delta": 0.01,
+                "min_scale": 0.0,
+                "fixed_schedule": "",
+                "options": ["14", 0],
+            },
+        }
+    return nodes
+
+
+COMFYUI_TELA_H3_T2V_V2_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "2",
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "default_width": 960,
+    "default_height": 544,
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        **_tela_v2_runtime_options_nodes(spectral_mode="on"),
+        "3": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": "{{width}}",
+                "height": "{{height}}",
+                "length": "{{frames}}",
+            },
+        },
+        "7": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "auto",
+            },
+        },
+        "8": {
+            "class_type": "MieTelaH3Models",
+            "inputs": {
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "lora_stack": ["7", 0],
+            },
+        },
+        "11": {
+            "class_type": "MieTelaFL2VAReferences",
+            "inputs": {},
+        },
+        "9": {
+            "class_type": "MieTelaFL2VASamplerV2",
+            "inputs": {
+                "model": ["8", 0],
+                "prompt": "{{prompt}}",
+                "samples": ["3", 0],
+                "references": ["11", 0],
+                "options": ["30", 0],
+                "start_from": "empty latent",
+                "seed": "{{seed}}",
+                "steps": 6,
+                "sampler": "pika_6",
+                "scheduler": "default",
+                "denoise": 1.0,
+                "video_shift": 12.0,
+                "audio_shift": 3.0,
+            },
+        },
+        "6": {
+            "class_type": "CreateVideo",
+            "inputs": {
+                "images": ["9", 2],
+                "audio": ["9", 1],
+                "fps": "{{fps}}",
+            },
+        },
+        "2": {
+            "class_type": "SaveVideo",
+            "inputs": {
+                "video": ["6", 0],
+                "filename_prefix": "OneFrame/TelaV2_T2V",
+                "format": "mp4",
+                "format.codec": "auto",
+            },
+        },
+    },
+}
+
+COMFYUI_TELA_H3_I2V_V2_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "2",
+    "require_reference": True,
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "default_megapixels": 0.5,
+    "megapixels_map": {
+        "480p": 0.4,
+        "540p": 0.5,
+        "720p": 0.9,
+    },
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        **_tela_v2_runtime_options_nodes(spectral_mode="on"),
+        "40": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{first_frame}}",
+            },
+        },
+        "41": {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {
+                "image": ["40", 0],
+                "upscale_method": "area",
+                "megapixels": "{{megapixels}}",
+                "resolution_steps": 32,
+            },
+        },
+        "42": {
+            "class_type": "GetImageSize",
+            "inputs": {
+                "image": ["41", 0],
+            },
+        },
+        "43": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{last_frame}}",
+            },
+        },
+        "44": {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {
+                "image": ["43", 0],
+                "upscale_method": "area",
+                "megapixels": "{{megapixels}}",
+                "resolution_steps": 32,
+            },
+        },
+        "3": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": ["42", 0],
+                "height": ["42", 1],
+                "length": "{{frames}}",
+            },
+        },
+        "7": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "auto",
+            },
+        },
+        "8": {
+            "class_type": "MieTelaH3Models",
+            "inputs": {
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "lora_stack": ["7", 0],
+            },
+        },
+        "11": {
+            "class_type": "MieTelaFL2VAReferences",
+            "inputs": {
+                "first_frame": ["41", 0],
+                "last_frame": ["44", 0],
+            },
+        },
+        "9": {
+            "class_type": "MieTelaFL2VASamplerV2",
+            "inputs": {
+                "model": ["8", 0],
+                "prompt": "{{prompt}}",
+                "samples": ["3", 0],
+                "references": ["11", 0],
+                "options": ["30", 0],
+                "start_from": "empty latent",
+                "seed": "{{seed}}",
+                "steps": 6,
+                "sampler": "pika_6",
+                "scheduler": "default",
+                "denoise": 1.0,
+                "video_shift": 12.0,
+                "audio_shift": 3.0,
+            },
+        },
+        "6": {
+            "class_type": "CreateVideo",
+            "inputs": {
+                "images": ["9", 2],
+                "audio": ["9", 1],
+                "fps": "{{fps}}",
+            },
+        },
+        "2": {
+            "class_type": "SaveVideo",
+            "inputs": {
+                "video": ["6", 0],
+                "filename_prefix": "OneFrame/TelaV2_I2V",
+                "format": "mp4",
+                "format.codec": "auto",
+            },
+        },
+    },
+}
+
+COMFYUI_TELA_H3_REF2VA_V2_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "2",
+    "require_reference": True,
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "default_width": 960,
+    "default_height": 544,
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        **_tela_v2_runtime_options_nodes(spectral_mode="speed"),
+        "32": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_0}}",
+            },
+        },
+        "33": {
+            "class_type": "ResizeImageMaskNode",
+            "inputs": {
+                "input": ["32", 0],
+                "resize_type": "scale total pixels",
+                "resize_type.megapixels": 0.75,
+                "scale_method": "area",
+            },
+        },
+        "34": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_1}}",
+            },
+        },
+        "35": {
+            "class_type": "ResizeImageMaskNode",
+            "inputs": {
+                "input": ["34", 0],
+                "resize_type": "scale total pixels",
+                "resize_type.megapixels": 0.75,
+                "scale_method": "area",
+            },
+        },
+        "36": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{ref_image_2}}",
+            },
+        },
+        "37": {
+            "class_type": "ResizeImageMaskNode",
+            "inputs": {
+                "input": ["36", 0],
+                "resize_type": "scale total pixels",
+                "resize_type.megapixels": 0.75,
+                "scale_method": "area",
+            },
+        },
+        "3": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": "{{width}}",
+                "height": "{{height}}",
+                "length": "{{frames}}",
+            },
+        },
+        "7": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "auto",
+            },
+        },
+        "8": {
+            "class_type": "MieTelaH3Models",
+            "inputs": {
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "lora_stack": ["7", 0],
+            },
+        },
+        "11": {
+            "class_type": "MieTelaRef2VAReferences",
+            "inputs": {
+                "reference_images.ref_image_0": ["33", 0],
+                "reference_images.ref_image_1": ["35", 0],
+                "reference_images.ref_image_2": ["37", 0],
+            },
+        },
+        "9": {
+            "class_type": "MieTelaRef2VASamplerV2",
+            "inputs": {
+                "model": ["8", 0],
+                "prompt": "{{prompt}}",
+                "samples": ["3", 0],
+                "references": ["11", 0],
+                "options": ["30", 0],
+                "start_from": "empty latent",
+                "seed": "{{seed}}",
+                "steps": 6,
+                "sampler": "pika_6",
+                "scheduler": "default",
+                "denoise": 1.0,
+                "video_shift": 12.0,
+                "audio_shift": 3.0,
+            },
+        },
+        "6": {
+            "class_type": "CreateVideo",
+            "inputs": {
+                "images": ["9", 2],
+                "audio": ["9", 1],
+                "fps": "{{fps}}",
+            },
+        },
+        "2": {
+            "class_type": "SaveVideo",
+            "inputs": {
+                "video": ["6", 0],
+                "filename_prefix": "OneFrame/TelaV2_Ref2V",
+                "format": "mp4",
+                "format.codec": "auto",
+            },
+        },
+    },
+}
+
+COMFYUI_TELA_H3_NATIVE_UPSCALE_V2_TEMPLATE: dict[str, Any] = {
+    "output_node_id": "2",
+    "fps": 24,
+    "frame_step": 17,
+    "frame_offset": 5,
+    "frame_round": "ceil",
+    "default_frames": 124,
+    "min_frames": 56,
+    "max_frames": 243,
+    "base_resolution": "540p",
+    "default_width": 960,
+    "default_height": 544,
+    "default_upscale_scale": 1.5,
+    "upscale_scale_map": {
+        "540p": 1.0,
+        "720p": 1.5,
+        "1080p": 2.0,
+    },
+    "align": 32,
+    "poll_interval": 3.0,
+    "free_memory_on_switch": True,
+    "free_memory_after": False,
+    "workflow": {
+        **_tela_v2_runtime_options_nodes(native_upscale=True),
+        "40": {
+            "class_type": "LoadImage",
+            "inputs": {
+                "image": "{{first_frame}}",
+            },
+        },
+        "41": {
+            "class_type": "ImageScaleToTotalPixels",
+            "inputs": {
+                "image": ["40", 0],
+                "upscale_method": "area",
+                "megapixels": 0.5,
+                "resolution_steps": 32,
+            },
+        },
+        "3": {
+            "class_type": "EmptyMiniMaxH3LatentAV",
+            "inputs": {
+                "width": "{{base_width}}",
+                "height": "{{base_height}}",
+                "length": "{{frames}}",
+            },
+        },
+        "7": {
+            "class_type": "MieTelaAddLoRA",
+            "inputs": {
+                "lora": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+                "strength": 1.0,
+                "apply_mode": "auto",
+            },
+        },
+        "8": {
+            "class_type": "MieTelaH3Models",
+            "inputs": {
+                "checkpoint": "{{model}}",
+                "text_encoder": "qwen3vl_32b_minimax_h3_int4.safetensors",
+                "video_vae": "minimax_h3_video_vae_int8_convrot.safetensors",
+                "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+                "lora_stack": ["7", 0],
+            },
+        },
+        "11": {
+            "class_type": "MieTelaFL2VAReferences",
+            "inputs": {
+                "first_frame": ["41", 0],
+            },
+        },
+        "9": {
+            "class_type": "MieTelaFL2VASamplerV2",
+            "inputs": {
+                "model": ["8", 0],
+                "prompt": "{{prompt}}",
+                "samples": ["3", 0],
+                "references": ["11", 0],
+                "options": ["15", 0],
+                "start_from": "empty latent",
+                "seed": "{{seed}}",
+                "steps": 6,
+                "sampler": "pika_6",
+                "scheduler": "default",
+                "denoise": 1.0,
+                "video_shift": 12.0,
+                "audio_shift": 3.0,
+            },
+        },
+        "6": {
+            "class_type": "CreateVideo",
+            "inputs": {
+                "images": ["9", 2],
+                "audio": ["9", 1],
+                "fps": "{{fps}}",
+            },
+        },
+        "2": {
+            "class_type": "SaveVideo",
+            "inputs": {
+                "video": ["6", 0],
+                "filename_prefix": "OneFrame/TelaV2_NativeUpscale",
+                "format": "mp4",
+                "format.codec": "auto",
+            },
+        },
+    },
+}
+
 DEFAULT_COMFYUI_CONFIG: dict[str, Any] = {
     "comfyui": copy.deepcopy(COMFYUI_Z_IMAGE_TURBO_TEMPLATE),
 }
@@ -912,6 +1444,35 @@ def resolve_megapixels(params: dict[str, Any], cfg: dict[str, Any]) -> float:
     return 0.5
 
 
+def resolve_upscale_scale(params: dict[str, Any], cfg: dict[str, Any]) -> float:
+    raw_scale = params.get("upscale_scale") or params.get("scale")
+    if raw_scale not in (None, ""):
+        try:
+            val = float(str(raw_scale))
+            if 1.0 <= val <= 4.0:
+                return val
+        except (TypeError, ValueError):
+            pass
+    resolution = str(params.get("resolution") or "").strip().lower()
+    scale_map = cfg.get("upscale_scale_map")
+    if isinstance(scale_map, dict) and resolution:
+        for key, val in scale_map.items():
+            if str(key).strip().lower() == resolution:
+                try:
+                    num = float(val)
+                    if 1.0 <= num <= 4.0:
+                        return num
+                except (TypeError, ValueError):
+                    pass
+    try:
+        default_scale = float(cfg.get("default_upscale_scale") or 1.5)
+        if 1.0 <= default_scale <= 4.0:
+            return default_scale
+    except (TypeError, ValueError):
+        pass
+    return 1.5
+
+
 def _has_unresolved_ref_placeholder(value: Any, mapping: dict[str, Any]) -> bool:
     if not isinstance(value, str):
         return False
@@ -921,7 +1482,7 @@ def _has_unresolved_ref_placeholder(value: Any, mapping: dict[str, Any]) -> bool
     ref_vars = [
         m.group(1)
         for m in _PLACEHOLDER_RE.finditer(stripped)
-        if m.group(1).startswith(("first_frame", "ref_image"))
+        if m.group(1).startswith(("first_frame", "last_frame", "ref_image"))
     ]
     if not ref_vars:
         return False
@@ -1103,9 +1664,10 @@ class ComfyUIAdapter(Adapter):
         refs = ctx.request.refs or []
         if not refs:
             return []
-        # Prefer explicit first_frame role first so video workflows get the right start_image.
+        # Prefer explicit first_frame role first, reference next, last_frame last.
+        _role_rank = {"first_frame": 0, "last_frame": 2}
         ordered: list[RefImage] = sorted(
-            refs, key=lambda r: (0 if r.role == "first_frame" else 1)
+            refs, key=lambda r: _role_rank.get(str(r.role or ""), 1)
         )
         uploaded: list[str] = []
         for ref in ordered:
@@ -1151,6 +1713,7 @@ class ComfyUIAdapter(Adapter):
             base_width, base_height = width, height
         frames, fps = resolve_frames(req.params, cfg)
         megapixels = resolve_megapixels(req.params, cfg)
+        upscale_scale = resolve_upscale_scale(req.params, cfg)
         seed = _resolve_seed(req.params)
         negative = req.negative if req.negative else str(cfg.get("default_negative") or "")
 
@@ -1182,6 +1745,7 @@ class ComfyUIAdapter(Adapter):
             "aspect": str(req.params.get("aspect_ratio") or req.params.get("aspect") or ""),
             "resolution": str(req.params.get("resolution") or ""),
             "megapixels": megapixels,
+            "upscale_scale": upscale_scale,
             "seed": seed,
             "count": int(req.count),
             "batch_size": int(req.count),
@@ -1196,6 +1760,9 @@ class ComfyUIAdapter(Adapter):
             for idx, name in enumerate(uploaded_names):
                 mapping[f"ref_image_{idx}"] = name
                 mapping[f"first_frame_{idx}"] = name
+            # Support optional last_frame when at least 2 images are uploaded
+            if len(uploaded_names) >= 2:
+                mapping["last_frame"] = uploaded_names[-1]
 
         # Prune optional / unused LoadImage nodes (both 0-ref T2V fallback and unused multi-ref slots).
         pruned_nodes: set[str] = set()
@@ -1211,14 +1778,25 @@ class ComfyUIAdapter(Adapter):
                 pruned_nodes.add(str(nid))
         for nid in pruned_nodes:
             workflow.pop(nid, None)
-        if pruned_nodes:
-            for node in workflow.values():
+        # Cascade-prune downstream image resize/inspect nodes whose source image was pruned.
+        _PRUNE_PASSTHROUGH = {"ImageScaleToTotalPixels", "ResizeImageMaskNode", "GetImageSize"}
+        changed = True
+        while changed and pruned_nodes:
+            changed = False
+            for nid, node in list(workflow.items()):
                 if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
                     continue
                 inputs = node["inputs"]
+                removed_any = False
                 for key in list(inputs.keys()):
                     if _is_link_to(inputs[key], pruned_nodes):
                         inputs.pop(key, None)
+                        removed_any = True
+                if removed_any and node.get("class_type") in _PRUNE_PASSTHROUGH:
+                    if not ("image" in inputs or "input" in inputs):
+                        workflow.pop(nid, None)
+                        pruned_nodes.add(str(nid))
+                        changed = True
         if not uploaded_names:
             ff_input = cfg.get("first_frame_input")
             if (

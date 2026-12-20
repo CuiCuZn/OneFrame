@@ -139,7 +139,8 @@ def list_models(conn: sqlite3.Connection = Depends(get_conn)):
     rows = db.rows(
         conn,
         f"SELECT {routing.CHANNEL_FIELDS} FROM models m "
-        "LEFT JOIN channels c ON c.id = m.channel_id ORDER BY m.created_at",
+        "LEFT JOIN channels c ON c.id = m.channel_id "
+        "ORDER BY (c.created_at IS NULL), c.created_at, m.channel_id, m.created_at",
     )
     return serialize_models_batch(conn, rows)
 

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import db
 from app.core import prompt as prompt_engine
 from app.core import storage, storyboard_ai
 from app.main import app
@@ -306,3 +307,159 @@ def test_canvas_camera_preset_and_last_frame_relay():
         assert relay_data["node"]["data"]["ref_role"] == "first_frame"
         assert len(relay_data["canvas"]["nodes"]) == 2
         assert len(relay_data["canvas"]["edges"]) == 1
+
+
+def test_consistency_fixes_ai_plan_sync_sheet_and_border_trim(tmp_path, monkeypatch):
+    import json
+    import httpx
+    from app.core import worker
+
+    async def noop_tick(self):
+        return None
+
+    # 1. Border trimming strips thin dark divider lines but preserves uniformly dark frames
+    grid_path = tmp_path / "grid.png"
+    grid_img = Image.new("RGB", (200, 100), (200, 190, 175))
+    # Draw a 4px black divider down the middle and 2px outer border
+    for x in range(200):
+        for y in (0, 1, 98, 99):
+            grid_img.putpixel((x, y), (0, 0, 0))
+    for y in range(100):
+        for x in (0, 1, 98, 99, 100, 101, 198, 199):
+            grid_img.putpixel((x, y), (0, 0, 0))
+    grid_img.save(grid_path, "PNG")
+
+    crops_trimmed = storage.split_image(grid_path, 1, 2, [0, 1], trim_borders=True)
+    for _, raw in crops_trimmed:
+        with Image.open(io.BytesIO(raw)) as im:
+            assert im.width < 100 and im.height < 100
+            assert im.getpixel((0, 0))[0] > 150
+
+    dark_path = tmp_path / "dark.png"
+    Image.new("RGB", (100, 100), (10, 10, 10)).save(dark_path, "PNG")
+    dark_crop = storage.split_image(dark_path, 1, 1, [0], trim_borders=True)[0][1]
+    with Image.open(io.BytesIO(dark_crop)) as im:
+        assert im.size == (100, 100)
+
+    # 2. Verify ai-plan writes video_prompt without overwriting static prompt,
+    #    story_characters syncs to project_entities, ai-breakdown auto-binds entity_ids,
+    #    and shot generation supports sheet mode + appearance anchor injection.
+    monkeypatch.setattr(worker.JobRunner, "_tick", noop_tick)
+
+    llm_payload = {
+        "characters": [
+            {"name": "林知夏", "appearance": "26岁女性，深棕齐肩微卷发，墨绿便利店围裙，右耳银色小耳环"}
+        ],
+        "scenes": [
+            {
+                "chapter": "第一幕",
+                "heading": "INT. 便利店内部 - 深夜",
+                "location": "便利店内部",
+                "time_of_day": "深夜",
+                "summary": "林知夏在暖灯下整理纸杯",
+                "body": "林知夏低头整理咖啡杯。",
+                "shots": [
+                    {
+                        "title": "暖灯整理纸杯",
+                        "shot_size": "中景",
+                        "camera_angle": "平视",
+                        "camera_move": "固定",
+                        "duration_ms": 6000,
+                        "prompt": "便利店暖黄收银台静态首帧",
+                        "video_prompt": "林知夏轻手整理纸杯",
+                        "speaker": "林知夏",
+                        "dialogue": "雨这么大，先喝点热的吧。",
+                    }
+                ],
+            }
+        ],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": json.dumps(llm_payload, ensure_ascii=False)}}]},
+        )
+
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.core.llm.httpx.AsyncClient",
+        lambda *args, **kwargs: real_async_client(*args, transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    with TestClient(app) as client:
+        client.put(
+            "/api/settings",
+            json={"values": {"llm_base_url": "http://127.0.0.1:11434/v1", "llm_model": "mock-llm"}},
+        )
+        models = client.get("/api/models").json()
+        mock_img = next(m for m in models if m["protocol"] == "mock" and m["modality"] == "image")
+
+        pid = client.post("/api/projects", json={"name": "一致性修复验证"}).json()["id"]
+        bd = client.post(
+            f"/api/projects/{pid}/storyboard/ai-breakdown",
+            json={"text": "雨夜便利店里林知夏递上热拿铁。", "style": "cinematic"},
+        )
+        assert bd.status_code == 200, bd.text
+        board = bd.json()["storyboard"]
+        ents = board["entities"]
+        assert any(e["kind"] == "character" and e["name"] == "林知夏" for e in ents)
+        zhixia = next(e for e in ents if e["kind"] == "character" and e["name"] == "林知夏")
+        scene = board["scenes"][0]
+        shot = scene["shots"][0]
+        assert zhixia["id"] in shot["entity_ids"]
+
+        # ai-plan video_prompts MUST update video_prompt and preserve static prompt!
+        orig_prompt = shot["prompt"]
+        plan_res = client.post(
+            f"/api/projects/{pid}/scenes/{scene['id']}/ai-plan",
+            json={"mode": "video_prompts", "use_llm": False, "apply": True},
+        )
+        assert plan_res.status_code == 200, plan_res.text
+        shot_after = plan_res.json()["storyboard"]["scenes"][0]["shots"][0]
+        assert shot_after["prompt"] == orig_prompt
+        assert "镜头运动：" in shot_after["video_prompt"]
+        assert "@图1[林知夏]" in shot_after["video_prompt"]
+
+        # Legacy character creation/patch mirrors into project_entities
+        c_res = client.post(
+            f"/api/projects/{pid}/characters",
+            json={"name": "周砚", "appearance": "深炭灰长风衣，细边钛金属眼镜", "voice_preset": "onyx"},
+        )
+        assert c_res.status_code == 200, c_res.text
+        ents_now = client.get(f"/api/projects/{pid}/entities").json()["items"]
+        zhouyan = next(e for e in ents_now if e["kind"] == "character" and e["name"] == "周砚")
+        assert zhouyan["voice_id"] == "onyx"
+        assert "钛金属眼镜" in zhouyan["appearance"]
+
+        # Upload distinct primary and sheet images and verify entity_ref_mode='sheet' + appearance anchor
+        primary_img = client.post(
+            f"/api/assets/upload?project_id={pid}",
+            files=[("files", ("primary.png", _png_bytes((220, 80, 80)), "image/png"))],
+        ).json()["items"][0]
+        sheet_img = client.post(
+            f"/api/assets/upload?project_id={pid}",
+            files=[("files", ("sheet.png", _png_bytes((80, 220, 80)), "image/png"))],
+        ).json()["items"][0]
+        client.patch(
+            f"/api/projects/{pid}/entities/{zhixia['id']}",
+            json={"primary_asset_id": primary_img["id"], "sheet_asset_id": sheet_img["id"]},
+        )
+
+        gen = client.post(
+            f"/api/projects/{pid}/shots/{shot['id']}/generate",
+            json={
+                "model_id": mock_img["id"],
+                "entity_ref_mode": "sheet",
+                "inject_entity_appearance": True,
+            },
+        )
+        assert gen.status_code == 200, gen.text
+        job = client.get(f"/api/jobs/{gen.json()['job_id']}").json()
+        assert job["request"]["refs"][0]["asset_id"] == sheet_img["id"]
+        assert "固定外观锚点：" in job["request"]["prompt"]
+        assert "墨绿便利店围裙" in job["request"]["prompt"]
+        # Cancel queued job and clean up LLM settings so subsequent tests stay isolated
+        with db.connect() as conn:
+            conn.execute("UPDATE jobs SET status='canceled', canceled=1 WHERE id = ?", (job["id"],))
+        client.put("/api/settings", json={"values": {"llm_base_url": "", "llm_model": "", "llm_api_key": ""}})

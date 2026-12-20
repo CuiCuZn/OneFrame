@@ -789,8 +789,18 @@ function ProjectWorkspace({
       </div>
 
       {detail && (
-        <div className="lightbox" onClick={() => setDetail(null)}>
-          <div className="lb-stage" onClick={(event) => event.stopPropagation()}>
+        <div
+          className="lightbox"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setDetail(null);
+          }}
+        >
+          <div
+            className="lb-stage"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setDetail(null);
+            }}
+          >
             <button className="icon-btn lb-close" onClick={() => setDetail(null)} title="关闭">
               <X size={18} />
             </button>
@@ -814,7 +824,7 @@ function ProjectWorkspace({
               <img src={detail.url} alt="" />
             )}
           </div>
-          <aside className="lb-side" onClick={(event) => event.stopPropagation()}>
+          <aside className="lb-side">
             <div>
               <div className="row" style={{ marginBottom: 8 }}>
                 <Badge tone={detail.kind === "video" || detail.kind === "audio" ? "accent" : "neutral"}>

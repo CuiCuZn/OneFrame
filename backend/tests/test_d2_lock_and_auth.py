@@ -154,3 +154,45 @@ def test_schema_v10_migration_from_v9_db(tmp_path: Path):
     assert {"users", "user_sessions"} <= tables
     assert (tmp_path / "v9.db.v9.bak").exists()
     conn.close()
+
+
+def test_batch_delete_skips_locked_and_clears_entity_refs():
+    import io
+    from PIL import Image
+
+    def make_png(color):
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), color).save(buf, "PNG")
+        return buf.getvalue()
+
+    with TestClient(app) as client:
+        pid = client.post("/api/projects", json={"name": "批量删除测试"}).json()["id"]
+        a1 = client.post(
+            f"/api/assets/upload?project_id={pid}",
+            files=[("files", ("a1.png", make_png((200, 100, 100)), "image/png"))],
+        ).json()["items"][0]
+        a2 = client.post(
+            f"/api/assets/upload?project_id={pid}",
+            files=[("files", ("a2.png", make_png((100, 200, 100)), "image/png"))],
+        ).json()["items"][0]
+        assert client.post(f"/api/assets/{a1['id']}/lock", json={"locked": True}).status_code == 200
+        ent = client.post(
+            f"/api/projects/{pid}/entities",
+            json={"kind": "character", "name": "测试角色", "sheet_asset_id": a2["id"]},
+        ).json()
+        assert ent["sheet_asset_id"] == a2["id"]
+
+        res = client.post("/api/assets/batch-delete", json={"asset_ids": [a1["id"], a2["id"]]})
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["deleted"] == 1
+        assert data["deleted_ids"] == [a2["id"]]
+        assert data["skipped_locked"] == 1
+        assert client.get(f"/api/assets/{a1['id']}").status_code == 200
+        assert client.get(f"/api/assets/{a2['id']}").status_code == 404
+        ent_after = client.get(f"/api/projects/{pid}/entities").json()["items"][0]
+        assert ent_after["sheet_asset_id"] is None
+
+        # Only locked asset remaining -> 409 conflict
+        bad = client.post("/api/assets/batch-delete", json={"asset_ids": [a1["id"]]})
+        assert bad.status_code == 409

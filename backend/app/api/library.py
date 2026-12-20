@@ -56,6 +56,7 @@ def list_library(
     facet: list[str] = Query(default=[]),
     favorite: bool | None = None,
     depth: bool = Query(default=False),
+    group_poses: bool = Query(default=False),
     limit: int = Query(default=48, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     conn: sqlite3.Connection = Depends(get_conn),
@@ -68,6 +69,7 @@ def list_library(
         facets=_pairs(facet),
         favorite=favorite,
         depth_only=depth,
+        group_poses=group_poses,
         limit=limit,
         offset=offset,
         include_nsfw=_include_nsfw(conn),
@@ -151,7 +153,7 @@ def random_library(
 
 @router.get("/{item_id}/variants")
 def item_variants(item_id: str, conn: sqlite3.Connection = Depends(get_conn)):
-    data = library.item_variants(conn, item_id)
+    data = library.item_variants(conn, item_id, include_nsfw=_include_nsfw(conn))
     if not data:
         raise NotFound("素材不存在")
     return data

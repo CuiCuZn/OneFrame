@@ -1009,6 +1009,26 @@ def serialize_item(row: dict) -> dict[str, Any]:
     return item
 
 
+POSE_ANGLE_ORDER: dict[str, int] = {
+    "正面": 0,
+    "俯视": 1,
+    "仰视": 2,
+    "侧面": 3,
+    "斜侧": 4,
+    "背面": 5,
+}
+
+
+def _variant_sort_key(row: dict[str, Any]) -> tuple[int, str, str, str]:
+    label = str(row.get("variant_label") or "").strip()
+    return (
+        POSE_ANGLE_ORDER.get(label, 99),
+        label,
+        str(row.get("created_at") or ""),
+        str(row.get("id") or ""),
+    )
+
+
 def item_variants(
     conn: sqlite3.Connection, item_id: str, *, include_nsfw: bool = True
 ) -> dict[str, Any] | None:
@@ -1022,10 +1042,10 @@ def item_variants(
     sql = "SELECT * FROM library_items WHERE group_key = ?"
     if not include_nsfw:
         sql += " AND nsfw = 0"
-    sql += " ORDER BY variant_label, created_at, title"
     rows = db.rows(conn, sql, (raw_group,))
     if not rows:
         rows = [item]
+    rows.sort(key=_variant_sort_key)
     _attach_facets(conn, rows)
     return {"group_key": raw_group, "items": [serialize_item(row) for row in rows]}
 
@@ -1114,6 +1134,7 @@ def list_items(
     facets: Iterable[tuple[str, str]] = (),
     favorite: bool | None = None,
     depth_only: bool = False,
+    group_poses: bool = False,
     limit: int = 60,
     offset: int = 0,
     include_nsfw: bool = True,
@@ -1132,17 +1153,135 @@ def list_items(
             " AND f.level <= 2 AND f.value = ?)"
         )
         args.append(category)
-    total = db.scalar(conn, f"SELECT COUNT(*) FROM library_items i WHERE {where}", args) or 0
+
+    if not group_poses:
+        total = db.scalar(conn, f"SELECT COUNT(*) FROM library_items i WHERE {where}", args) or 0
+        rows = db.rows(
+            conn,
+            f"SELECT i.* FROM library_items i WHERE {where} "
+            "ORDER BY i.favorite DESC, i.created_at DESC, i.title LIMIT ? OFFSET ?",
+            [*args, limit, offset],
+        )
+        _attach_facets(conn, rows)
+        return {
+            "items": [serialize_item(row) for row in rows],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    grp_expr = "CASE WHEN i.kind = 'pose' AND i.group_key <> '' THEN i.group_key ELSE i.id END"
+    raw_total = db.scalar(conn, f"SELECT COUNT(*) FROM library_items i WHERE {where}", args) or 0
+    total = (
+        db.scalar(conn, f"SELECT COUNT(DISTINCT {grp_expr}) FROM library_items i WHERE {where}", args)
+        or 0
+    )
     rows = db.rows(
         conn,
-        f"SELECT i.* FROM library_items i WHERE {where} "
-        "ORDER BY i.favorite DESC, i.created_at DESC, i.title LIMIT ? OFFSET ?",
+        f"""
+        WITH matched AS (
+          SELECT
+            i.*,
+            {grp_expr} AS _grp,
+            CASE i.variant_label
+              WHEN '正面' THEN 0
+              WHEN '俯视' THEN 1
+              WHEN '仰视' THEN 2
+              WHEN '侧面' THEN 3
+              WHEN '斜侧' THEN 4
+              WHEN '背面' THEN 5
+              ELSE 99
+            END AS _angle_rank
+          FROM library_items i
+          WHERE {where}
+        ),
+        grp_agg AS (
+          SELECT
+            _grp,
+            MAX(favorite) AS _grp_fav,
+            MAX(created_at) AS _grp_created
+          FROM matched
+          GROUP BY _grp
+        ),
+        ranked AS (
+          SELECT
+            m.*,
+            g._grp_fav,
+            g._grp_created,
+            ROW_NUMBER() OVER (
+              PARTITION BY m._grp
+              ORDER BY m.favorite DESC, m._angle_rank ASC, m.created_at DESC, m.id ASC
+            ) AS _rn
+          FROM matched m
+          JOIN grp_agg g ON g._grp = m._grp
+        )
+        SELECT *
+        FROM ranked
+        WHERE _rn = 1
+        ORDER BY _grp_fav DESC, _grp_created DESC, title ASC, id ASC
+        LIMIT ? OFFSET ?
+        """,
         [*args, limit, offset],
     )
-    _attach_facets(conn, rows)
+    for row in rows:
+        for helper_col in ("_grp", "_angle_rank", "_grp_fav", "_grp_created", "_rn"):
+            row.pop(helper_col, None)
+
+    pose_groups = list(
+        dict.fromkeys(
+            row["group_key"]
+            for row in rows
+            if row.get("kind") == "pose" and (row.get("group_key") or "").strip()
+        )
+    )
+    sibling_rows: list[dict[str, Any]] = []
+    if pose_groups:
+        marks = ",".join("?" for _ in pose_groups)
+        sib_clauses = [f"group_key IN ({marks})", "kind = 'pose'"]
+        sib_args: list[Any] = [*pose_groups]
+        if not include_nsfw:
+            sib_clauses.append("nsfw = 0")
+        if depth_only:
+            sib_clauses.append("has_depth = 1")
+        sibling_rows = db.rows(
+            conn,
+            f"SELECT * FROM library_items WHERE {' AND '.join(sib_clauses)}",
+            sib_args,
+        )
+
+    all_rows_by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        all_rows_by_id[row["id"]] = row
+    for srow in sibling_rows:
+        all_rows_by_id.setdefault(srow["id"], srow)
+    _attach_facets(conn, list(all_rows_by_id.values()))
+    for srow in sibling_rows:
+        if "facets" not in srow and srow["id"] in all_rows_by_id:
+            srow["facets"] = all_rows_by_id[srow["id"]].get("facets", {})
+
+    variants_by_group: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for srow in sibling_rows:
+        variants_by_group[srow["group_key"]].append(srow)
+    serialized_variants: dict[str, list[dict[str, Any]]] = {}
+    for gkey, group_rows in variants_by_group.items():
+        group_rows.sort(key=_variant_sort_key)
+        serialized_variants[gkey] = [serialize_item(vrow) for vrow in group_rows]
+
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        item = serialize_item(row)
+        gkey = (row.get("group_key") or "").strip()
+        if row.get("kind") == "pose" and gkey:
+            group_variants = serialized_variants.get(gkey)
+            if group_variants:
+                item["variants"] = group_variants
+        items.append(item)
+
     return {
-        "items": [serialize_item(row) for row in rows],
+        "items": items,
         "total": total,
+        "raw_total": raw_total,
+        "grouped": True,
         "limit": limit,
         "offset": offset,
     }

@@ -21,7 +21,7 @@ from ..core import auth as auth_core, library, lineage, net, storage
 from ..errors import AppError, Conflict, NotFound
 from . import projects as projects_api
 from .deps import get_conn
-from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, CoverIn, ExtractAudioIn, FrameIn, LockAssetIn, SplitIn, TrimIn, UpscaleIn
+from .schemas import AdoptIn, AssetPatch, AssignAssetsIn, BatchDeleteAssetsIn, CoverIn, ExtractAudioIn, FrameIn, LockAssetIn, SplitIn, TrimIn, UpscaleIn
 
 router = APIRouter(prefix="/api/assets", tags=["assets"])
 
@@ -855,25 +855,59 @@ def patch_asset(
     return serialize(_asset_or_404(conn, asset_id))
 
 
+def _purge_assets(conn: sqlite3.Connection, rows: list[dict]) -> list[str]:
+    """Remove asset rows and clear all referencing foreign pointers inside DB."""
+
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    marks = ",".join("?" for _ in ids)
+    conn.execute(f"UPDATE projects SET cover_asset_id = NULL WHERE cover_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE project_folders SET cover_asset_id = NULL WHERE cover_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE storyboard_shots SET hero_asset_id = NULL WHERE hero_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE storyboard_shots SET audio_asset_id = NULL WHERE audio_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE storyboard_shots SET last_frame_asset_id = NULL WHERE last_frame_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE story_characters SET ref_asset_id = NULL WHERE ref_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE story_characters SET voice_ref_asset_id = NULL WHERE voice_ref_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE project_entities SET primary_asset_id = NULL WHERE primary_asset_id IN ({marks})", ids)
+    conn.execute(f"UPDATE project_entities SET sheet_asset_id = NULL WHERE sheet_asset_id IN ({marks})", ids)
+    conn.execute(f"DELETE FROM library_items WHERE source = 'asset' AND external_id IN ({marks})", ids)
+    conn.execute(f"DELETE FROM assets WHERE id IN ({marks})", ids)
+    return ids
+
+
+@router.post("/batch-delete")
+def batch_delete_assets(data: BatchDeleteAssetsIn, conn: sqlite3.Connection = Depends(get_conn)):
+    unique_ids = list(dict.fromkeys(aid.strip() for aid in data.asset_ids if aid.strip()))
+    if not unique_ids:
+        raise Conflict("请先选择要删除的作品")
+    marks = ",".join("?" for _ in unique_ids)
+    rows = db.rows(conn, f"SELECT * FROM assets WHERE id IN ({marks})", unique_ids)
+    missing = max(0, len(unique_ids) - len(rows))
+    locked_rows = [r for r in rows if r.get("locked")]
+    deletable_rows = [r for r in rows if not r.get("locked")]
+    if not deletable_rows:
+        if locked_rows:
+            raise Conflict("所选作品均为已锁定的不可变定稿，请先解锁后再删除")
+        return {"deleted": 0, "deleted_ids": [], "skipped_locked": 0, "missing": missing}
+    deleted_ids = _purge_assets(conn, deletable_rows)
+    conn.commit()
+    for row in deletable_rows:
+        storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
+    return {
+        "deleted": len(deleted_ids),
+        "deleted_ids": deleted_ids,
+        "skipped_locked": len(locked_rows),
+        "missing": missing,
+    }
+
+
 @router.delete("/{asset_id}")
 def delete_asset(asset_id: str, conn: sqlite3.Connection = Depends(get_conn)):
     row = _asset_or_404(conn, asset_id)
     if row.get("locked"):
         raise Conflict("该版本已锁定为不可变定稿，请先解锁后再删除")
-    conn.execute("UPDATE projects SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,))
-    conn.execute(
-        "UPDATE project_folders SET cover_asset_id = NULL WHERE cover_asset_id = ?", (asset_id,)
-    )
-    conn.execute("UPDATE storyboard_shots SET hero_asset_id = NULL WHERE hero_asset_id = ?", (asset_id,))
-    conn.execute("UPDATE storyboard_shots SET audio_asset_id = NULL WHERE audio_asset_id = ?", (asset_id,))
-    conn.execute("UPDATE story_characters SET ref_asset_id = NULL WHERE ref_asset_id = ?", (asset_id,))
-    conn.execute(
-        "UPDATE story_characters SET voice_ref_asset_id = NULL WHERE voice_ref_asset_id = ?", (asset_id,)
-    )
-    conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
-    conn.execute(
-        "DELETE FROM library_items WHERE source = 'asset' AND external_id = ?", (asset_id,)
-    )
+    _purge_assets(conn, [row])
     conn.commit()
     storage.delete_files(row["path"], row["thumb_path"], row["poster_path"])
     return {"ok": True}
